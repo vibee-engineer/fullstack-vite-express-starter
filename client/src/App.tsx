@@ -38,6 +38,32 @@ const router = createBrowserRouter([
   },
 ]);
 
+/*
+ * Sign-in (AUTH_MODE 'demo' or 'server' in @/config/site): protect the layout
+ * route with the session loader and give the root a neutral splash, so nothing
+ * of the app renders until we know who is signed in. Import from '@/auth' only.
+ *
+ *   import { publicOnly, requireSession, Splash } from '@/auth';
+ *
+ *   const router = createBrowserRouter([
+ *     {
+ *       hydrateFallbackElement: <Splash />, // shown while the first loader runs
+ *       children: [
+ *         { path: '/login', loader: publicOnly, element: <LoginPage /> },
+ *         {
+ *           loader: requireSession, // signed out -> /login?from=...
+ *           element: <AppShell><Outlet /></AppShell>,
+ *           errorElement: <AppShell><RouteErrorPage /></AppShell>,
+ *           children: [...],
+ *         },
+ *       ],
+ *     },
+ *   ]);
+ *
+ * After sign-in or sign-out: queryClient.setQueryData(sessionQuery.queryKey, session)
+ * then router.revalidate().
+ */
+
 export default function App() {
   return (
     <>

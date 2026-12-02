@@ -29,6 +29,19 @@ export const SITE = {
   author: 'founding.dev',
 };
 
+/**
+ * How the app knows who is signed in (client/src/auth owns the answer).
+ *
+ *   'none'    No sign-in. App.tsx attaches no session loader. The default.
+ *   'demo'    A built-in demo persona, read synchronously from this browser —
+ *             no network call, so a demo never waits. Switch to 'server' when
+ *             real sign-in lands.
+ *   'server'  GET /api/auth/me decides (200 signed in, 401 signed out).
+ */
+export type AuthMode = 'none' | 'demo' | 'server';
+
+export const AUTH_MODE: AuthMode = 'none';
+
 /* ------------------------------------------------------------------ *
  * Layout archetype — pick from the app's core object, not by habit
  * ------------------------------------------------------------------ */
