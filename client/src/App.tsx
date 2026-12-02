@@ -38,6 +38,51 @@ const router = createBrowserRouter([
   },
 ]);
 
+/*
+ * Sign-in (AUTH_MODE 'demo' or 'server' in @/config/site): protect the layout
+ * route with the session loader and give the root a neutral splash, so nothing
+ * of the app renders until we know who is signed in. Import from '@/auth' only.
+ *
+ * Errors: a failed session check (/me answers 500) must show a plain error
+ * page, never the app's menu. So the root, /login and the guarded layout each
+ * get a bare <RouteErrorPage /> (no AppShell); page errors keep the shell
+ * through a pathless child route that renders inside AppShell's <Outlet />.
+ *
+ *   import { publicOnly, requireSession, Splash } from '@/auth';
+ *
+ *   const router = createBrowserRouter([
+ *     {
+ *       hydrateFallbackElement: <Splash />, // shown while the first loader runs
+ *       errorElement: <RouteErrorPage />,
+ *       children: [
+ *         {
+ *           path: '/login',
+ *           loader: publicOnly,
+ *           element: <LoginPage />,
+ *           errorElement: <RouteErrorPage />,
+ *         },
+ *         {
+ *           loader: requireSession, // signed out -> /login?from=...
+ *           element: (
+ *             <AppShell>
+ *               <Outlet />
+ *             </AppShell>
+ *           ),
+ *           errorElement: <RouteErrorPage />, // the session check failed: no shell
+ *           children: [
+ *             {
+ *               errorElement: <RouteErrorPage />, // a page crashed: shell stays
+ *               children: [{ path: '/', element: <HomePage /> }],
+ *             },
+ *           ],
+ *         },
+ *       ],
+ *     },
+ *   ]);
+ *
+ * After sign-in or sign-out call the one helper: `useSetSession()` from '@/auth'.
+ */
+
 export default function App() {
   return (
     <>

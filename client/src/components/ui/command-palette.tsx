@@ -61,7 +61,6 @@ export function CommandPalette({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   const all = useMemo<Command[]>(() => {
@@ -79,7 +78,6 @@ export function CommandPalette({
         )
       : [];
     return [...navCmds, ...commands];
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [commands, includeNav]);
 
   const results = useMemo(() => {

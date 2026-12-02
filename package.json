@@ -2,7 +2,7 @@
   "name": "fullstack-vite-express-starter",
   "version": "0.1.0",
   "private": true,
-  "description": "Founding.dev fullstack starter \u2014 React + Vite + Express + Prisma/Postgres (Mongo opt-in) + Docker Compose.",
+  "description": "Founding.dev fullstack starter — React + Vite + Express + Prisma/Postgres (Mongo opt-in) + Docker Compose.",
   "workspaces": [
     "shared",
     "client",
@@ -16,14 +16,16 @@
     "typecheck": "npm run typecheck -w shared && npm run typecheck -w client && npm run typecheck -w server",
     "test": "npm run test -w server && npm run test -w client",
     "test:watch": "concurrently -k -n server,client -c magenta,cyan \"npm run test:watch -w server\" \"npm run test:watch -w client\"",
-    "lint": "prettier --check .",
+    "lint": "prettier --check . && eslint .",
     "format": "prettier --write ."
   },
   "devDependencies": {
+    "@types/node": "^20.14.11",
+    "@typescript-eslint/parser": "^8.74.0",
     "concurrently": "^9.0.1",
+    "eslint": "^9.39.5",
     "prettier": "^3.3.3",
-    "typescript": "^5.9.3",
-    "@types/node": "^20.14.11"
+    "typescript": "^5.9.3"
   },
   "engines": {
     "node": "^20.19.0 || >=22.12.0"

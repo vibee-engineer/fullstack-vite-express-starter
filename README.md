@@ -109,7 +109,7 @@ Deferred to the founding.dev docs. The compose file is Fly / Render / Railway co
 
 - `npm run dev` at root fans out to `client` and `server` via `concurrently` — see "Local dev without Docker" above for the database prerequisite.
 - `npm run typecheck` runs `tsc --noEmit` across all three workspaces. The server's `mongoose/` directory is included, so the Mongo variant is typechecked even in a Postgres project.
-- `npm run format` runs prettier over the whole tree; `npm run lint` is the `--check` half of it.
+- `npm run format` runs prettier over the whole tree; `npm run lint` runs prettier `--check` plus ESLint. The ESLint session rule: protect routes only with the `@/auth` loaders, read the user with `useSession`, and nothing outside `client/src/auth` calls `/api/auth/me`.
 - The server runs from TypeScript source via `tsx` in **both** dev and prod (`npm start -w server`), so `npm run build -w server` is a typecheck, not an emit. This is deliberate: `tsc` does not rewrite path aliases, so an emitted `dist/` would ship unresolvable `@shared/*` specifiers. One code path, no build-only failure mode.
 - API contracts are tracked in [CONTRACTS.md](./CONTRACTS.md). The agent updates that file before writing new endpoints.
 
