@@ -20,7 +20,13 @@ describe('PageHeader title', () => {
   });
 
   it('keeps the description and actions', () => {
-    render(<PageHeader title="Clients" description="42 active" actions={<button type="button">Add</button>} />);
+    render(
+      <PageHeader
+        title="Clients"
+        description="42 active"
+        actions={<button type="button">Add</button>}
+      />,
+    );
     expect(screen.getByText('42 active')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Add' })).toBeInTheDocument();
   });
