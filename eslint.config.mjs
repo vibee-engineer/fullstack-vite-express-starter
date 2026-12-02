@@ -18,10 +18,11 @@ const ME_ENDPOINT = String.raw`^(\/api)?\/auth\/me(?:[\/?#]|$)`;
 
 export default [
   { ignores: ['**/dist/**', '**/node_modules/**', '**/coverage/**'] },
+  // Global (no `files`), so it also covers .js/.mjs/.cjs: a disable comment can never fail lint.
+  { linterOptions: { noInlineConfig: true } },
   {
     files: ['client/src/**/*.{ts,tsx}'],
     languageOptions: { parser: tsParser },
-    linterOptions: { noInlineConfig: true },
     rules: {
       'no-restricted-imports': [
         'error',

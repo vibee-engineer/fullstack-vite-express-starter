@@ -54,3 +54,13 @@ it('the owner folder and test files may use the endpoint', async () => {
   ).toEqual([]);
   expect(await errors("handlers = ['/api/auth/me'];", 'client/src/test/handlers.ts')).toEqual([]);
 });
+
+it('a .js file: a disable comment for an unloaded rule does not fail, a real error still does', async () => {
+  const ok = await errors(
+    '// eslint-disable-next-line @typescript-eslint/no-explicit-any\nexport const x = 1;\n',
+    'server/scripts/tool.js',
+  );
+  expect(ok).toEqual([]);
+  // A real problem (a syntax error) in a .js file still fails lint.
+  expect((await errors('export const = ;', 'server/scripts/tool.js')).length).toBeGreaterThan(0);
+});
