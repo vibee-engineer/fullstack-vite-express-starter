@@ -8,7 +8,8 @@ vi.mock('@/config/site', async (importOriginal) => ({
   AUTH_MODE: 'demo',
 }));
 
-import { requireSession, sessionQuery, setDemoSignedOut } from '@/auth';
+import { requireSession, sessionQuery } from '@/auth';
+import { setDemoSignedOut } from '../demo';
 
 beforeEach(() => {
   queryClient.clear();

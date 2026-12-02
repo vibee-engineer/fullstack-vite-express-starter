@@ -119,7 +119,6 @@ export function DataTable<T extends Record<string, unknown>>({
           .includes(q);
       }),
     );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, query, searchable, searchKeys, columns]);
 
   const sorted = useMemo(() => {
@@ -145,7 +144,6 @@ export function DataTable<T extends Record<string, unknown>>({
       return sort.dir === 'asc' ? cmp : -cmp;
     });
     return arr;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filtered, sort, columns]);
 
   const toggleSort = (key: string) =>

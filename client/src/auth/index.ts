@@ -3,4 +3,4 @@ export { sessionQuery, type Session } from './session';
 export { requireSession, publicOnly } from './loaders';
 export { useSession } from './useSession';
 export { Splash } from './Splash';
-export { setDemoSignedOut } from './demo';
+export { useSetSession } from './useSetSession';

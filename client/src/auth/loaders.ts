@@ -3,11 +3,21 @@ import { redirect, type LoaderFunctionArgs } from 'react-router-dom';
 import { queryClient } from '@/lib/query-client';
 import { sessionQuery } from './session';
 
-/** Only same-site paths: never follow a `from` that leaves the app. */
-function safePath(from: string | null): string | null {
-  return from && from.startsWith('/') && !from.startsWith('//') && !from.includes('\\')
-    ? from
-    : null;
+/**
+ * Only same-site paths. Resolve like a browser would (it drops tabs and
+ * newlines, so '/\t/evil.example' becomes '//evil.example') and require the
+ * same origin.
+ */
+function safePath(from: string | null, origin: string): string | null {
+  if (!from || !from.startsWith('/')) return null;
+  try {
+    const url = new URL(from, origin);
+    return url.origin === origin && url.pathname.startsWith('/')
+      ? url.pathname + url.search + url.hash
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -29,7 +39,8 @@ export async function requireSession({ request }: LoaderFunctionArgs) {
 export async function publicOnly({ request }: LoaderFunctionArgs) {
   const session = await queryClient.ensureQueryData(sessionQuery);
   if (session.status === 'signedIn') {
-    throw redirect(safePath(new URL(request.url).searchParams.get('from')) ?? '/');
+    const url = new URL(request.url);
+    throw redirect(safePath(url.searchParams.get('from'), url.origin) ?? '/');
   }
   return null;
 }
