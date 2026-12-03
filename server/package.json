@@ -34,7 +34,7 @@
     "pino-http": "^10.3.0",
     "pino-pretty": "^11.2.2",
     "tsx": "^4.23.13",
-    "zod": "^3.0.0"
+    "zod": "^3.26.0"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",
