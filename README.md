@@ -115,4 +115,8 @@ Deferred to the founding.dev docs. The compose file is Fly / Render / Railway co
 
 ## Known issues
 
-`npm audit --omit=dev` is clean as of 2026-10-02. CI reports `npm audit --audit-level=high` non-blocking so a new high never lands unnoticed.
+`npm audit --omit=dev` was clean on 2026-10-02 but is not today: advisories published since then (express, body-parser, qs, react-router, zod, multer and others) report 19 findings (2 critical, 11 high, 6 moderate) as of 2026-12-03; 11 of them are on the previous lockfile too, and the other 8 appear because 67 packages are now reachable from prod deps under peer resolution. Most need breaking major bumps and are tracked separately. CI reports `npm audit --audit-level=high` non-blocking so a new high never lands unnoticed.
+
+## Install config
+
+`.npmrc` (`legacy-peer-deps=true`) is the one install config. Both Dockerfiles COPY it, so the images, the agent's in-container installs and the host lockfile step all resolve peers the same way. A customer `.npmrc` must never hold a literal auth token: use the `${NPM_TOKEN}` form, because the file is baked into an image layer.

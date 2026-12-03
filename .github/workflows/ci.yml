@@ -16,7 +16,7 @@ jobs:
           cache: 'npm'
 
       - name: Install
-        run: npm install --workspaces --include-workspace-root
+        run: npm ci
 
       - name: Generate Prisma client
         working-directory: server
@@ -43,3 +43,15 @@ jobs:
 
       - name: Docker compose config (mongo overlay)
         run: docker compose -f docker-compose.yml -f docker-compose.mongo.yml config >/dev/null
+
+  # Real image builds: the Dockerfiles are the one owner of the base image, the
+  # COPY set and `RUN npm ci`, so a lockfile the images cannot install fails CI.
+  image-build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        image: [client, server]
+    steps:
+      - uses: actions/checkout@v4
+      - name: docker build (${{ matrix.image }})
+        run: docker build -f Dockerfile.${{ matrix.image }} .

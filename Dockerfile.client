@@ -22,12 +22,14 @@ WORKDIR /app
 # NOT root-level files, so this COPY is the only thing that puts it in the
 # image. Without it, `paths` silently fails to resolve and every `@shared/...`
 # import dies with ERR_MODULE_NOT_FOUND.
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json .npmrc ./
 COPY tsconfig.base.json ./
 COPY shared/package.json ./shared/
 COPY client/package.json ./client/
 COPY server/package.json ./server/
 
+# .npmrc (legacy-peer-deps) is COPYed so the image installs under the SAME config
+# that wrote the lock; a lock the repo accepts but the image rejects breaks every build.
 # npm ci, not npm install: deterministic from the committed lockfile, and it
 # fails LOUDLY when package.json and the lockfile disagree instead of silently
 # reconciling them (a silent reconcile here defeats the prebuilt-image
