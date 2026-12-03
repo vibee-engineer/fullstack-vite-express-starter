@@ -16,7 +16,7 @@ jobs:
           cache: 'npm'
 
       - name: Install
-        run: npm install --workspaces --include-workspace-root
+        run: npm ci
 
       - name: Generate Prisma client
         working-directory: server
@@ -44,26 +44,14 @@ jobs:
       - name: Docker compose config (mongo overlay)
         run: docker compose -f docker-compose.yml -f docker-compose.mongo.yml config >/dev/null
 
-  # The preview images (Dockerfile.client / Dockerfile.server) run `npm ci` on
-  # node:20-alpine (npm 10.8.2) from ONLY the files they COPY: no .npmrc, so no
-  # legacy-peer-deps. A lockfile generated under the repo's .npmrc, or by a
-  # newer npm, can pass the `build` job above and still fail every image build.
-  # This job installs exactly like the images do.
-  image-install:
+  # Real image builds: the Dockerfiles are the one owner of the base image, the
+  # COPY set and `RUN npm ci`, so a lockfile the images cannot install fails CI.
+  image-build:
     runs-on: ubuntu-latest
-    container: node:20-alpine
+    strategy:
+      matrix:
+        image: [client, server]
     steps:
       - uses: actions/checkout@v4
-      - name: Assert npm is the one the images ship
-        run: npm --version | grep -x '10\.8\..*'
-      - name: npm ci from the Dockerfile COPY set only
-        run: |
-          set -e
-          mkdir /tmp/image-layout
-          cp package.json package-lock.json tsconfig.base.json /tmp/image-layout/
-          for w in shared client server; do
-            mkdir /tmp/image-layout/$w
-            cp $w/package.json /tmp/image-layout/$w/
-          done
-          cd /tmp/image-layout
-          npm ci --ignore-scripts --no-audit --no-fund
+      - name: docker build (${{ matrix.image }})
+        run: docker build -f Dockerfile.${{ matrix.image }} .
