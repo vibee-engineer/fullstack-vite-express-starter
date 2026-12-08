@@ -142,32 +142,86 @@ for (const impl of impls) {
       });
     });
 
-    it('invalidateAuthTokens kills unused tokens of that purpose only, and the rows still count for the cooldown', async () => {
+    it('invalidateAuthTokens kills unused tokens of that purpose only, and the rows still show in the cooldown list', async () => {
       const u = await user();
       const reset = await tokenFor(u.id, 'password_reset');
       const verify = await tokenFor(u.id, 'email_verify');
       const before = new Date(Date.now() - 60_000);
-      expect(await repo.countAuthTokensSince(u.id, 'password_reset', before)).toBe(1);
+      expect(await repo.listAuthTokensSince(u.id, 'password_reset', before)).toHaveLength(1);
       await repo.invalidateAuthTokens(u.id, 'password_reset', new Date());
       expect(await repo.consumeAuthToken(reset, 'password_reset', new Date())).toBeNull();
-      expect(await repo.countAuthTokensSince(u.id, 'password_reset', before)).toBe(1);
+      expect(await repo.listAuthTokensSince(u.id, 'password_reset', before)).toHaveLength(1);
       expect(await repo.consumeAuthToken(verify, 'email_verify', new Date())).toEqual({
         userId: u.id,
       });
     });
 
-    it('countAuthTokensSince counts by creation time, per user and purpose', async () => {
+    it('invalidateAuthTokens spares the exceptTokenHash row', async () => {
+      const u = await user();
+      const old = await tokenFor(u.id, 'password_reset');
+      const keep = await tokenFor(u.id, 'password_reset');
+      await repo.invalidateAuthTokens(u.id, 'password_reset', new Date(), keep);
+      expect(await repo.consumeAuthToken(old, 'password_reset', new Date())).toBeNull();
+      expect(await repo.consumeAuthToken(keep, 'password_reset', new Date())).toEqual({
+        userId: u.id,
+      });
+    });
+
+    it('listAuthTokensSince lists by creation time, oldest first, per user and purpose', async () => {
       const a = await user();
       const b = await user();
-      await tokenFor(a.id, 'password_reset');
-      await tokenFor(a.id, 'password_reset');
+      const first = await tokenFor(a.id, 'password_reset');
+      await new Promise((r) => setTimeout(r, 15));
+      const second = await tokenFor(a.id, 'password_reset');
       await tokenFor(b.id, 'password_reset');
       const since = new Date(Date.now() - 60_000);
-      expect(await repo.countAuthTokensSince(a.id, 'password_reset', since)).toBe(2);
-      expect(await repo.countAuthTokensSince(a.id, 'email_verify', since)).toBe(0);
+      const rows = await repo.listAuthTokensSince(a.id, 'password_reset', since);
+      expect(rows.map((r) => r.tokenHash)).toEqual([first, second]);
+      expect(await repo.listAuthTokensSince(a.id, 'email_verify', since)).toHaveLength(0);
       expect(
-        await repo.countAuthTokensSince(a.id, 'password_reset', new Date(Date.now() + 60_000)),
-      ).toBe(0);
+        await repo.listAuthTokensSince(a.id, 'password_reset', new Date(Date.now() + 60_000)),
+      ).toHaveLength(0);
+    });
+
+    it('deleteAuthToken removes exactly that row (it no longer lists or spends)', async () => {
+      const u = await user();
+      const gone = await tokenFor(u.id, 'password_reset');
+      const kept = await tokenFor(u.id, 'password_reset');
+      await repo.deleteAuthToken(gone);
+      await repo.deleteAuthToken(unique('missing')); // unknown hash is a no-op
+      const rows = await repo.listAuthTokensSince(
+        u.id,
+        'password_reset',
+        new Date(Date.now() - 60_000),
+      );
+      expect(rows.map((r) => r.tokenHash)).toEqual([kept]);
+      expect(await repo.consumeAuthToken(gone, 'password_reset', new Date())).toBeNull();
+      expect(await repo.consumeAuthToken(kept, 'password_reset', new Date())).toEqual({
+        userId: u.id,
+      });
+    });
+
+    it('issueAuthToken: 8 concurrent requests for one address mint exactly one live token', async () => {
+      const { setAuthRepository } = await import('../authRepository');
+      const { issueAuthToken } = await import('../../services/auth/tokens');
+      setAuthRepository(repo);
+      try {
+        for (let round = 0; round < 5; round += 1) {
+          const u = await user();
+          const results = await Promise.all(
+            Array.from({ length: 8 }, () => issueAuthToken(u.id, 'password_reset')),
+          );
+          expect(results.filter((t) => t !== null)).toHaveLength(1);
+          const rows = await repo.listAuthTokensSince(
+            u.id,
+            'password_reset',
+            new Date(Date.now() - 60_000),
+          );
+          expect(rows).toHaveLength(1);
+        }
+      } finally {
+        setAuthRepository(null);
+      }
     });
 
     it('deleteExpiredAuthTokens removes only what expired before the cutoff', async () => {

@@ -7,6 +7,11 @@ export async function requestPasswordReset(email: string): Promise<void> {
   await api.post('/auth/forgot-password', { email });
 }
 
+/** Spend the emailed verification token. Rejects with `{status: 410}` for a dead link. */
+export async function submitEmailVerification(token: string): Promise<void> {
+  await api.post('/auth/verify-email', { token });
+}
+
 /** Spend the emailed token and set a new password. Rejects with `{status: 410}` for a dead link. */
 export async function submitPasswordReset(token: string, password: string): Promise<AuthUser> {
   const res = await api.post<{ user: AuthUser }>('/auth/reset-password', { token, password });
@@ -14,12 +19,12 @@ export async function submitPasswordReset(token: string, password: string): Prom
 }
 
 /**
- * Read the token from the link's #fragment (`/reset-password#token=...`) and
- * take it OUT of the address bar. A fragment never goes to a server, so the
+ * Read the token from an emailed link's #fragment (`/reset-password#token=...`,
+ * `/verify-email#token=...`) and take it OUT of the address bar. A fragment never goes to a server, so the
  * token stays out of access logs and the Referer header; clearing it keeps it
  * out of history and anything that reads the page's URL afterwards.
  */
-export function takeResetToken(
+export function takeFragmentToken(
   loc: Location = window.location,
   hist: History = window.history,
 ): string {

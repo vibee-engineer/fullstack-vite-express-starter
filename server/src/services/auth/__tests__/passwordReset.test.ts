@@ -104,6 +104,30 @@ describe('requestPasswordReset', () => {
     ).not.toBeNull();
   });
 
+  it('8 concurrent requests for one address send exactly one email, and the winner link works', async () => {
+    await account();
+    await Promise.all(Array.from({ length: 8 }, () => requestPasswordReset('owner@acme.com')));
+    expect(sent).toHaveLength(1);
+    expect(
+      await resetPassword({ token: tokenOf(sent[0]), password: 'new-password-1' }),
+    ).not.toBeNull();
+  });
+
+  it('a throttled request leaves no row: it cannot extend the cooldown or kill the owner link', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
+    const u = await account();
+    await requestPasswordReset('owner@acme.com');
+    for (let i = 0; i < 4; i += 1) await requestPasswordReset('owner@acme.com');
+    expect(sent).toHaveLength(1); // positive control: the first one sent
+    const rows = await repo.listAuthTokensSince(u.user.id, 'password_reset', new Date(0));
+    expect(rows).toHaveLength(1);
+    // the one real link was not invalidated by the throttled requests
+    expect(
+      await resetPassword({ token: tokenOf(sent[0]), password: 'new-password-1' }),
+    ).not.toBeNull();
+  });
+
   it(`stops after ${MAX_PER_HOUR} sends in an hour`, async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
@@ -169,6 +193,32 @@ describe('resetPassword', () => {
     expect(await verifySession(result?.token ?? '')).not.toBeNull();
     expect(await login({ email: 'owner@acme.com', password: 'brand-new-pass' })).not.toBeNull();
     expect(await login({ email: 'owner@acme.com', password: 'old-password-1' })).toBeNull();
+  });
+
+  it('mails "your password was changed" to the address after a reset, with no link', async () => {
+    await account();
+    await requestPasswordReset('owner@acme.com');
+    expect(sent).toHaveLength(1); // the reset link
+    await resetPassword({ token: tokenOf(sent[0]), password: 'new-password-1' });
+    expect(sent).toHaveLength(2);
+    expect(sent[1]?.to).toBe('owner@acme.com');
+    expect(sent[1]?.subject).toMatch(/was changed/);
+    expect(sent[1]?.text).not.toMatch(/https?:\/\//);
+    // a refused spend sends nothing more
+    await resetPassword({ token: tokenOf(sent[0]), password: 'another-pass-1' });
+    expect(sent).toHaveLength(2);
+  });
+
+  it('a failing provider on the changed-email never undoes the reset', async () => {
+    await account();
+    await requestPasswordReset('owner@acme.com');
+    const token = tokenOf(sent[0]);
+    setEmailSender({
+      async send() {
+        throw new Error('provider down');
+      },
+    });
+    expect(await resetPassword({ token, password: 'new-password-1' })).not.toBeNull();
   });
 
   it('is single use: the second spend is refused', async () => {

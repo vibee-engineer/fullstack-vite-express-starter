@@ -1,7 +1,7 @@
 /** Auth email templates: both html and text, user data escaped. */
 import { describe, expect, it } from 'vitest';
 
-import { passwordResetEmail, verifyEmail } from '../templates';
+import { passwordChangedEmail, passwordResetEmail, verifyEmail } from '../templates';
 
 describe('passwordResetEmail', () => {
   const params = {
@@ -42,5 +42,16 @@ describe('verifyEmail', () => {
     expect(mail.html).toContain('href="https://a.test/verify-email#token=t"');
     expect(mail.html).not.toContain('<i>');
     expect(mail.text).toMatch(/24 hours/);
+  });
+});
+
+describe('passwordChangedEmail', () => {
+  it('has subject, html and text, escapes the app name, and carries no link', () => {
+    const mail = passwordChangedEmail({ appName: 'Acme <b>' });
+    expect(mail.subject).toBe('Your password for Acme <b> was changed');
+    expect(mail.html).toContain('Acme &lt;b&gt;');
+    expect(mail.html).not.toContain('<b>');
+    expect(mail.text).toMatch(/was just changed/);
+    expect(mail.html + mail.text).not.toMatch(/https?:\/\/|href=/);
   });
 });

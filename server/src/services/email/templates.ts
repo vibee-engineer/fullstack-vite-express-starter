@@ -117,3 +117,18 @@ export function verifyEmail(params: {
       `The link expires in ${params.hours} hours. If you didn't create this account, ignore this email.`,
   };
 }
+
+/** "Your password was changed": the only signal a real owner gets when someone else completes a reset. No link, no token. */
+export function passwordChangedEmail(params: { appName: string }): RenderedEmail {
+  const app = esc(params.appName);
+  return {
+    subject: `Your password for ${params.appName} was changed`,
+    html: layout(
+      `<p style="margin:0 0 16px;">The password for your account on <strong>${app}</strong> was just changed, and you were signed out everywhere else.</p>` +
+        `<p style="margin:0;color:#71717a;font-size:13px;">If this was you, nothing more to do. If it wasn't, ask for a password reset right away.</p>`,
+    ),
+    text:
+      `The password for your account on ${params.appName} was just changed, and you were signed out everywhere else.\n\n` +
+      `If this was you, nothing more to do. If it wasn't, ask for a password reset right away.`,
+  };
+}

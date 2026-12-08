@@ -3,7 +3,7 @@ import { Helmet } from 'react-helmet-async';
 import { Link, useNavigate } from 'react-router-dom';
 
 import type { ApiError } from '@/api/client';
-import { submitPasswordReset, takeResetToken, useSetSession } from '@/auth';
+import { submitPasswordReset, takeFragmentToken, useSetSession } from '@/auth';
 import { AuthLayout } from '@/components/layout/AuthLayout';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -22,7 +22,7 @@ import { SITE } from '@/config/site';
 export function ResetPasswordPage() {
   // Lazy initializer: runs once, so a StrictMode double render can't read an
   // already-cleared fragment.
-  const [token] = useState(() => takeResetToken());
+  const [token] = useState(() => takeFragmentToken());
   const setSession = useSetSession();
   const navigate = useNavigate();
   const [password, setPassword] = useState('');

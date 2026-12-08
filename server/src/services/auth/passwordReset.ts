@@ -17,6 +17,7 @@
  *   - A reset signs the account out everywhere, kills every other reset token,
  *     and starts a fresh session. Completing it also proves the mailbox, so the
  *     address counts as verified.
+ *   - A completed reset mails "your password was changed" to the address (no link).
  *   - A passwordless user (an invited profile) can reset: that sets their FIRST
  *     password. It needs control of the mailbox, which is the invite's trust.
  */
@@ -27,7 +28,7 @@ import { env } from '../../env';
 import { logger } from '../../logger';
 import { getAuthRepository } from '../../repositories/authRepository';
 import { sendEmailBounded } from '../email';
-import { passwordResetEmail } from '../email/templates';
+import { passwordChangedEmail, passwordResetEmail } from '../email/templates';
 import { issueSession, normalizeEmail, type SessionResult } from './index';
 import { publicBaseUrl } from './appUrl';
 import { hashPassword } from './password';
@@ -78,5 +79,8 @@ export async function resetPassword(input: ResetPassword): Promise<SessionResult
   await repo.deleteSessionsForUser(user.id);
   await repo.invalidateAuthTokens(user.id, 'password_reset', now);
   const fresh = (await repo.findUserById(user.id)) ?? user;
-  return issueSession(fresh);
+  const session = await issueSession(fresh);
+  // Tell the mailbox owner. sendEmailBounded never throws: a failed send never undoes the reset.
+  await sendEmailBounded({ to: user.email, ...passwordChangedEmail({ appName: env.APP_NAME }) });
+  return session;
 }

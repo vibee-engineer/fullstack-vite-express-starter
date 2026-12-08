@@ -27,32 +27,73 @@ const HOUR_MS = 60 * 60 * 1000;
 /**
  * Mint a token for a user, replacing any unused one. Returns the raw token (to
  * put in the email) or `null` when this address asked too recently.
+ *
+ * Insert first, then check: a check-then-insert lets concurrent requests all
+ * pass the check (measured: 8 at once sent 3 emails). Here every request
+ * inserts its own row, then reads the window; only the OLDEST row in the
+ * cooldown window may send, and any other request deletes its own row and
+ * answers null. A throttled request therefore leaves nothing behind: it cannot
+ * extend the cooldown, use up the hourly cap, or replace the real owner's link.
+ * (Rows are ordered by creation time, ties by hash, the same on all three repos.)
  */
-export async function issueAuthToken(
-  userId: string,
-  purpose: AuthTokenPurpose,
-): Promise<string | null> {
+export function issueAuthToken(userId: string, purpose: AuthTokenPurpose): Promise<string | null> {
+  return serialized(`${userId}:${purpose}`, () => issueOnce(userId, purpose));
+}
+
+/**
+ * One at a time per address inside this process. Insert-then-check alone still
+ * lets two requests that insert within the same millisecond both read themselves
+ * as oldest (measured on Postgres 17: 2 of 8 sent), so the in-process queue makes
+ * the single-server case exact; the insert-then-check below is what holds the
+ * line between several server processes. Memory is one promise per address in flight.
+ */
+const queues = new Map<string, Promise<unknown>>();
+function serialized<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const run = (queues.get(key) ?? Promise.resolve()).then(fn, fn);
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  queues.set(key, tail);
+  void tail.then(() => {
+    if (queues.get(key) === tail) queues.delete(key);
+  });
+  return run;
+}
+
+/** Strictly increasing creation stamps: two requests in one millisecond still have an order. */
+let lastStamp = 0;
+function nextStamp(): Date {
+  const wall = Date.now();
+  if (lastStamp - wall > 1000) lastStamp = wall; // the clock moved back: follow it
+  lastStamp = Math.max(wall, lastStamp + 1);
+  return new Date(lastStamp);
+}
+
+async function issueOnce(userId: string, purpose: AuthTokenPurpose): Promise<string | null> {
   const repo = getAuthRepository();
   const now = new Date();
-  if (
-    (await repo.countAuthTokensSince(userId, purpose, new Date(now.getTime() - COOLDOWN_MS))) > 0
-  ) {
-    return null;
-  }
-  if (
-    (await repo.countAuthTokensSince(userId, purpose, new Date(now.getTime() - HOUR_MS))) >=
-    MAX_PER_HOUR
-  ) {
-    return null;
-  }
-  await repo.invalidateAuthTokens(userId, purpose, now);
   const token = newSessionToken();
+  const tokenHash = hashToken(token);
   await repo.createAuthToken({
-    tokenHash: hashToken(token),
+    tokenHash,
     userId,
     purpose,
     expiresAt: new Date(now.getTime() + TOKEN_TTL_MS[purpose]),
+    createdAt: nextStamp(),
   });
+  const cooldownStart = now.getTime() - COOLDOWN_MS;
+  const recent = await repo.listAuthTokensSince(userId, purpose, new Date(now.getTime() - HOUR_MS));
+  const inCooldown = recent.filter((r) => r.createdAt.getTime() >= cooldownStart);
+  const oldestInCooldown = inCooldown[0]?.tokenHash === tokenHash;
+  // The hourly cap counts this row and the rows OLDER than it, never concurrent newer ones
+  // (those are about to delete themselves), so a burst cannot trip the cap on the winner.
+  const rank = recent.findIndex((r) => r.tokenHash === tokenHash) + 1;
+  if (!oldestInCooldown || rank > MAX_PER_HOUR) {
+    await repo.deleteAuthToken(tokenHash);
+    return null;
+  }
+  await repo.invalidateAuthTokens(userId, purpose, now, tokenHash);
   // Postgres has no TTL index: sweep what expired a day ago, on the way past.
   await repo.deleteExpiredAuthTokens(new Date(now.getTime() - 24 * HOUR_MS));
   return token;
