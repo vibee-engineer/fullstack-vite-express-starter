@@ -18,7 +18,15 @@ import {
 } from './message';
 
 export class LogEmailDriver implements EmailSender {
-  constructor(private readonly logger: JobLogger) {}
+  /**
+   * `logBody` also logs the plain-text body. Used outside production only, so a
+   * password-reset or verification link is readable in the dev log. A production
+   * log never holds a body: a link there is a login for whoever reads the log.
+   */
+  constructor(
+    private readonly logger: JobLogger,
+    private readonly logBody = false,
+  ) {}
 
   async send(message: EmailMessage): Promise<SentEmail> {
     assertValidMessage(message);
@@ -29,6 +37,7 @@ export class LogEmailDriver implements EmailSender {
         subject: message.subject,
         hasHtml: Boolean(message.html),
         hasText: Boolean(message.text),
+        ...(this.logBody ? { text: message.text } : {}),
       },
       'email (log driver — not sent). Set EMAIL_DRIVER=resend|ses to deliver.',
     );
