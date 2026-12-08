@@ -47,3 +47,24 @@ export function assertValidMessage(message: EmailMessage): void {
     throw new Error('Email has no body (set html and/or text).');
   }
 }
+
+/**
+ * Reserved domains (RFC 2606 / 6761): `example.com|net|org` and every name under
+ * `.test`, `.invalid`, `.localhost`, `.example`. Nothing there can receive mail,
+ * so a send only produces a bounce against the app's sending domain. QA and
+ * seed data use these addresses all the time.
+ */
+const RESERVED_NAMES = ['example.com', 'example.net', 'example.org'];
+const RESERVED_TLDS = ['test', 'invalid', 'localhost', 'example'];
+
+/** True when the address ends in a reserved domain. Accepts `Name <a@b.c>` too. */
+export function isReservedRecipient(address: string): boolean {
+  const m = /<([^>]+)>/.exec(address);
+  const bare = (m?.[1] ?? address).trim().toLowerCase();
+  const at = bare.lastIndexOf('@');
+  if (at === -1) return false;
+  const host = bare.slice(at + 1).replace(/\.$/, '');
+  if (RESERVED_NAMES.some((n) => host === n || host.endsWith(`.${n}`))) return true;
+  const tld = host.slice(host.lastIndexOf('.') + 1);
+  return RESERVED_TLDS.includes(tld);
+}

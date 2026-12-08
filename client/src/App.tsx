@@ -4,6 +4,8 @@ import { Toaster } from '@/components/ui/toaster';
 import { AppShell } from '@/components/layout/AppShell';
 import { HomePage } from '@/pages/HomePage';
 import { NotFoundPage } from '@/pages/NotFoundPage';
+import { ResetPasswordPage } from '@/pages/ResetPasswordPage';
+import { VerifyEmailPage } from '@/pages/VerifyEmailPage';
 import { RouteErrorPage } from '@/pages/RouteErrorPage';
 import { TasksPage } from '@/pages/TasksPage';
 
@@ -18,6 +20,10 @@ import { TasksPage } from '@/pages/TasksPage';
  * semantics) so a bad fetch inside a loader doesn't blank the whole app.
  */
 const router = createBrowserRouter([
+  // Public: the page the password-reset email opens. Outside the AppShell layout.
+  { path: '/reset-password', element: <ResetPasswordPage />, errorElement: <RouteErrorPage /> },
+  // Public: the page the email-verification link opens (dormant unless AUTH_REQUIRE_VERIFIED_EMAIL is on).
+  { path: '/verify-email', element: <VerifyEmailPage />, errorElement: <RouteErrorPage /> },
   {
     element: (
       <AppShell>

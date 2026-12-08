@@ -23,6 +23,8 @@ export interface UserDoc {
   name: string | null;
   /** Auth (opt-in): null until a password is set. */
   passwordHash: string | null;
+  /** When the address was proven (verify-email or a completed reset); null until then. */
+  emailVerifiedAt: Date | null;
   /** Mirrors the Prisma `Role` enum. */
   role: UserRole;
   createdAt: Date;
@@ -37,6 +39,7 @@ const UserSchema = new Schema<UserDoc>(
     // `Role` enum. Apps without a login simply never write these. See
     // server/src/services/auth.
     passwordHash: { type: String, default: null },
+    emailVerifiedAt: { type: Date, default: null },
     role: { type: String, enum: ['owner', 'staff'], default: 'owner' },
   },
   { timestamps: true },

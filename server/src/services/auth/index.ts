@@ -11,6 +11,7 @@
  */
 
 import type { AuthUser, Login, Register } from '@shared/types';
+import { requireVerifiedEmail } from '../../env';
 import {
   EmailTakenError,
   getAuthRepository,
@@ -21,6 +22,14 @@ import { hashPassword, newSessionToken, verifyPassword } from './password';
 
 export { EmailTakenError };
 
+/** Thrown by `login` when the password is right but the address is unconfirmed and AUTH_REQUIRE_VERIFIED_EMAIL is on. */
+export class EmailNotVerifiedError extends Error {
+  constructor() {
+    super('EMAIL_NOT_VERIFIED');
+    this.name = 'EmailNotVerifiedError';
+  }
+}
+
 /** How long a session lives. 30 days — long enough that owners rarely re-login. */
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -28,6 +37,8 @@ export interface SessionResult {
   user: AuthUser;
   token: string;
   expiresAt: Date;
+  /** Set (with no session issued) when AUTH_REQUIRE_VERIFIED_EMAIL is on: the person must confirm their email first. */
+  verificationRequired?: boolean;
 }
 
 /** Normalize an email for storage + lookup: trim + lowercase. */
@@ -44,7 +55,8 @@ function repo(): AuthRepository {
   return getAuthRepository();
 }
 
-async function issueSession(user: StoredUser): Promise<SessionResult> {
+/** Create a session row for a user. Shared with passwordReset.ts, which starts a fresh session after a reset. */
+export async function issueSession(user: StoredUser): Promise<SessionResult> {
   const token = newSessionToken();
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
   await repo().createSession({ token, userId: user.id, expiresAt });
@@ -77,6 +89,15 @@ export async function register(input: Register): Promise<SessionResult> {
     passwordHash,
     role,
   });
+  // Opt-in gate: nobody signs in before confirming their address, so no session here either.
+  if (requireVerifiedEmail()) {
+    return {
+      user: toAuthUser(user),
+      token: '',
+      expiresAt: new Date(0),
+      verificationRequired: true,
+    };
+  }
   return issueSession(user);
 }
 
@@ -84,6 +105,8 @@ export async function register(input: Register): Promise<SessionResult> {
  * Verify credentials and start a session. Resolves `null` on any failure
  * (unknown email OR wrong password OR a passwordless user) — the caller must
  * not distinguish them, so the response can't be used to enumerate emails.
+ * Throws `EmailNotVerifiedError` for a correct password on an unconfirmed address
+ * when AUTH_REQUIRE_VERIFIED_EMAIL is on (off by default).
  */
 export async function login(input: Login): Promise<SessionResult | null> {
   const email = normalizeEmail(input.email);
@@ -95,6 +118,8 @@ export async function login(input: Login): Promise<SessionResult | null> {
   if (!user || !user.passwordHash) return null;
   const ok = await verifyPassword(input.password, user.passwordHash);
   if (!ok) return null;
+  // Only AFTER the password checked out: an unconfirmed address is never revealed to a guesser.
+  if (requireVerifiedEmail() && !user.emailVerifiedAt) throw new EmailNotVerifiedError();
   return issueSession(user);
 }
 

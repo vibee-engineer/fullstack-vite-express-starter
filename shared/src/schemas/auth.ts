@@ -21,10 +21,13 @@ export const AuthUserSchema = z.object({
   role: UserRoleSchema,
 });
 
+/** The one password rule: register and reset-password both use it. */
+export const PasswordSchema = z.string().min(8, 'Password must be at least 8 characters').max(200);
+
 /** POST /api/auth/register body. */
 export const RegisterSchema = z.object({
   email: z.string().trim().email('Enter a valid email'),
-  password: z.string().min(8, 'Password must be at least 8 characters').max(200),
+  password: PasswordSchema,
   name: z.string().trim().min(1).max(120).optional(),
 });
 
@@ -32,4 +35,20 @@ export const RegisterSchema = z.object({
 export const LoginSchema = z.object({
   email: z.string().trim().email('Enter a valid email'),
   password: z.string().min(1, 'Password is required').max(200),
+});
+
+/** POST /api/auth/forgot-password and /resend-verification body. */
+export const EmailOnlySchema = z.object({
+  email: z.string().trim().email('Enter a valid email'),
+});
+
+/** POST /api/auth/reset-password body. The token comes from the emailed link's #fragment. */
+export const ResetPasswordSchema = z.object({
+  token: z.string().min(16).max(256),
+  password: PasswordSchema,
+});
+
+/** POST /api/auth/verify-email body. */
+export const VerifyEmailSchema = z.object({
+  token: z.string().min(16).max(256),
 });

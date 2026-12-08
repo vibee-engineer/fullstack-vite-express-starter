@@ -8,7 +8,7 @@
  * Stored format: `scrypt$<saltHex>$<hashHex>`. Verification is constant-time.
  */
 
-import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 
 const scryptAsync = promisify(scrypt);
@@ -40,7 +40,16 @@ export async function verifyPassword(
   }
 }
 
-/** A cryptographically-random, URL-safe session token. */
+/** A cryptographically-random, URL-safe token (256 bits). Sessions, and the emailed one-time tokens. */
 export function newSessionToken(): string {
   return randomBytes(32).toString('base64url');
+}
+
+/**
+ * sha256 of a one-time token, hex. The emailed reset and verification tokens
+ * are stored ONLY in this form, so a database read never yields a usable link.
+ * Fast hash on purpose: the token is 256 random bits, not a guessable password.
+ */
+export function hashToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
 }

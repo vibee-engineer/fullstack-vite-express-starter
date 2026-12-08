@@ -41,6 +41,11 @@ services:
       PORT: '3001'
       DATABASE_URL: postgresql://postgres:postgres@db:5432/app?schema=public
       ALLOWED_ORIGIN: http://localhost:8888
+      # The app's PUBLIC address. Links in emails (password reset) are built from it,
+      # never from a request header. A bare pass-through with a local default: the
+      # preview machine and the published app set the real address (founding.dev
+      # gives it to this service), and a hand-run `docker compose up` keeps localhost.
+      APP_URL: ${APP_URL:-http://localhost:8888}
     depends_on:
       db:
         condition: service_healthy

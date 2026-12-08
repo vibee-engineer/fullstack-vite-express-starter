@@ -8,7 +8,15 @@
 import type { z } from 'zod';
 import type { CreateUserSchema, UserSchema, HealthSchema } from './schemas';
 import type { IdParamSchema, PaginationQuerySchema, TrashQuerySchema } from './schemas/common';
-import type { AuthUserSchema, UserRoleSchema, RegisterSchema, LoginSchema } from './schemas/auth';
+import type {
+  AuthUserSchema,
+  UserRoleSchema,
+  RegisterSchema,
+  LoginSchema,
+  EmailOnlySchema,
+  ResetPasswordSchema,
+  VerifyEmailSchema,
+} from './schemas/auth';
 import type { FileMetaSchema, FileListSchema } from './schemas/file';
 import type {
   TaskSchema,
@@ -33,6 +41,9 @@ export type AuthUser = z.infer<typeof AuthUserSchema>;
 export type UserRole = z.infer<typeof UserRoleSchema>;
 export type Register = z.infer<typeof RegisterSchema>;
 export type Login = z.infer<typeof LoginSchema>;
+export type EmailOnly = z.infer<typeof EmailOnlySchema>;
+export type ResetPassword = z.infer<typeof ResetPasswordSchema>;
+export type VerifyEmail = z.infer<typeof VerifyEmailSchema>;
 
 /** File-upload shapes — see shared/src/schemas/file.ts. */
 export type FileMeta = z.infer<typeof FileMetaSchema>;

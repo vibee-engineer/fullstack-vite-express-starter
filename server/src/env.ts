@@ -16,6 +16,15 @@ const EnvSchema = z
     MONGO_URL: z.string().optional(),
     ALLOWED_ORIGIN: z.string().url().default('http://localhost:8888'),
     /**
+     * The app's public origin, e.g. https://app.example.com. Links in emails
+     * (password reset, email verification) are built from it, NEVER from the
+     * request's Host header. Unset falls back to ALLOWED_ORIGIN. See
+     * services/auth/appUrl.ts. Plain string on purpose: a typo must not crash boot.
+     */
+    APP_URL: z.string().optional(),
+    /** The name emails use for the app ("... your account on <APP_NAME>"). Default "the app". */
+    APP_NAME: z.string().trim().min(1).max(80).default('the app'),
+    /**
      * Dev-only escape hatch. `SKIP_DB=1 npm run dev` boots the API with an
      * in-memory repository so you can work on the client before Postgres or
      * Mongo is up. IGNORED when NODE_ENV=production — see `skipDb` below.
@@ -25,6 +34,14 @@ const EnvSchema = z
     // ── Auth brute-force protection (see middleware/rate-limit.ts) ──────────
     /** Failed login/register attempts allowed per client per 15 minutes. */
     AUTH_RATE_LIMIT: z.coerce.number().int().positive().default(10),
+    /** Requests per client per 15 minutes to the endpoints that SEND an email (forgot-password, resend-verification). Counts every request. */
+    EMAIL_RATE_LIMIT: z.coerce.number().int().positive().default(10),
+    /**
+     * Opt-in: make people confirm their email before they can sign in. Off by
+     * default: the verify email is not sent and login is never gated. Turn it on
+     * only after email sends for real (see services/auth/emailVerification.ts).
+     */
+    AUTH_REQUIRE_VERIFIED_EMAIL: z.string().optional(),
     // ── File uploads (see server/src/services/storage) ──────────────────────
     /** Where the local-disk storage driver writes. Default `./uploads`. */
     UPLOAD_DIR: z.string().default('uploads'),
@@ -71,14 +88,6 @@ const EnvSchema = z
   .refine((v) => v.STORAGE_DRIVER !== 's3' || Boolean(v.S3_BUCKET && v.S3_REGION), {
     message: 'STORAGE_DRIVER=s3 requires S3_BUCKET and S3_REGION.',
     path: ['S3_BUCKET'],
-  })
-  .refine((v) => v.EMAIL_DRIVER !== 'resend' || Boolean(v.RESEND_API_KEY && v.EMAIL_FROM), {
-    message: 'EMAIL_DRIVER=resend requires RESEND_API_KEY and EMAIL_FROM.',
-    path: ['RESEND_API_KEY'],
-  })
-  .refine((v) => v.EMAIL_DRIVER !== 'ses' || Boolean(v.SES_REGION && v.EMAIL_FROM), {
-    message: 'EMAIL_DRIVER=ses requires SES_REGION and EMAIL_FROM.',
-    path: ['SES_REGION'],
   });
 
 function skipDbRequested(v: { NODE_ENV?: string; SKIP_DB?: string }): boolean {
@@ -93,7 +102,36 @@ if (!parsed.success) {
   process.exit(1);
 }
 
-export const env = parsed.data;
+/**
+ * A half-set email config must never take the API down (it used to exit(1) at
+ * boot, so connecting a provider without the From address crash-looped the
+ * whole app). Report what is missing and fall back to the log driver, which
+ * sends nothing. Returns `null` when the config is usable.
+ */
+export function emailConfigProblem(v: {
+  EMAIL_DRIVER: 'log' | 'resend' | 'ses';
+  EMAIL_FROM?: string;
+  RESEND_API_KEY?: string;
+  SES_REGION?: string;
+}): string | null {
+  if (v.EMAIL_DRIVER === 'resend' && !(v.RESEND_API_KEY && v.EMAIL_FROM)) {
+    return 'EMAIL_DRIVER=resend needs RESEND_API_KEY and EMAIL_FROM';
+  }
+  if (v.EMAIL_DRIVER === 'ses' && !(v.SES_REGION && v.EMAIL_FROM)) {
+    return 'EMAIL_DRIVER=ses needs SES_REGION and EMAIL_FROM';
+  }
+  return null;
+}
+
+/** Why email fell back to the log driver at boot, or `null`. Shown at boot and by the email service. */
+export const emailFallbackReason = emailConfigProblem(parsed.data);
+if (emailFallbackReason) {
+  console.warn(`email misconfigured: ${emailFallbackReason}; logging instead of sending.`);
+}
+
+export const env = emailFallbackReason
+  ? { ...parsed.data, EMAIL_DRIVER: 'log' as const }
+  : parsed.data;
 
 /**
  * True when the DB connection is being deliberately skipped.
@@ -109,3 +147,8 @@ export const skipDb = skipDbRequested(env);
 export const isPostgres = !skipDb && Boolean(env.DATABASE_URL);
 /** True when Mongo (Mongoose) is the active DB. */
 export const isMongo = !skipDb && !isPostgres && Boolean(env.MONGO_URL);
+
+/** True when sign-in requires a confirmed email (AUTH_REQUIRE_VERIFIED_EMAIL). Read at call time. */
+export function requireVerifiedEmail(): boolean {
+  return truthy.has(String(env.AUTH_REQUIRE_VERIFIED_EMAIL ?? '').toLowerCase());
+}

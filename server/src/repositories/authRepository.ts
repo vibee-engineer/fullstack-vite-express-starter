@@ -22,6 +22,21 @@ export interface StoredUser {
   name: string | null;
   role: UserRole;
   passwordHash: string | null;
+  /** When the address was proven (verify-email or a completed reset); null until then. */
+  emailVerifiedAt: Date | null;
+}
+
+/** What an emailed single-use token is for. */
+export type AuthTokenPurpose = 'password_reset' | 'email_verify';
+
+/** An emailed token as stored: ONLY its sha256 (never the token itself). */
+export interface StoredAuthToken {
+  tokenHash: string;
+  userId: string;
+  purpose: AuthTokenPurpose;
+  expiresAt: Date;
+  /** Creation time; the database stamps it when absent. The throttle passes a strictly increasing one so its order is exact. */
+  createdAt?: Date;
 }
 
 /** A session row. `expiresAt` is a real Date; expiry is enforced by the service. */
@@ -56,6 +71,48 @@ export interface AuthRepository {
   findSessionWithUser(token: string): Promise<{ session: StoredSession; user: StoredUser } | null>;
   /** `false` when no session matched. */
   deleteSession(token: string): Promise<boolean>;
+  /** Revoke EVERY session of a user (a password reset signs the account out everywhere). Returns how many. */
+  deleteSessionsForUser(userId: string): Promise<number>;
+  setPasswordHash(userId: string, passwordHash: string): Promise<void>;
+  /** Stamp `emailVerifiedAt` unless it is already set. */
+  markEmailVerified(userId: string, at: Date): Promise<void>;
+  createAuthToken(token: StoredAuthToken): Promise<void>;
+  /**
+   * Atomically spend a token: it must match `purpose`, be unused and unexpired.
+   * Exactly one of two concurrent callers gets the user id; the other gets null.
+   */
+  consumeAuthToken(
+    tokenHash: string,
+    purpose: AuthTokenPurpose,
+    now: Date,
+  ): Promise<{ userId: string } | null>;
+  /**
+   * Mark every unused token of this purpose as used (a newer one replaces them), except
+   * `exceptTokenHash`. With `createdBefore`, only rows created strictly before it are marked,
+   * so a winner replaces older links and never one a concurrent process issued after it.
+   * Rows stay for the cooldown count.
+   */
+  invalidateAuthTokens(
+    userId: string,
+    purpose: AuthTokenPurpose,
+    now: Date,
+    exceptTokenHash?: string,
+    createdBefore?: Date,
+  ): Promise<void>;
+  /**
+   * Tokens of this purpose CREATED since `since` (used or not), oldest first (a same-millisecond tie is
+   * broken the same way for every reader: insertion order in memory, tokenHash on the databases). The per-address throttle inserts first, then reads this list: the oldest row
+   * in the window wins, so concurrent requests cannot all pass a check-then-insert.
+   */
+  listAuthTokensSince(
+    userId: string,
+    purpose: AuthTokenPurpose,
+    since: Date,
+  ): Promise<{ tokenHash: string; createdAt: Date }[]>;
+  /** Delete one token row by its hash (a throttled request removes its own row so it never counts). */
+  deleteAuthToken(tokenHash: string): Promise<void>;
+  /** Delete rows that expired before `before`. Postgres has no TTL index, so the service sweeps lazily. */
+  deleteExpiredAuthTokens(before: Date): Promise<void>;
 }
 
 /**
@@ -92,12 +149,14 @@ export function createPrismaAuthRepository(): AuthRepository {
     name: string | null;
     role: string;
     passwordHash: string | null;
+    emailVerifiedAt: Date | null;
   }): StoredUser => ({
     id: row.id,
     email: row.email,
     name: row.name ?? null,
     role: row.role as UserRole,
     passwordHash: row.passwordHash ?? null,
+    emailVerifiedAt: row.emailVerifiedAt ?? null,
   });
 
   return {
@@ -162,6 +221,76 @@ export function createPrismaAuthRepository(): AuthRepository {
       const { count } = await prisma.session.deleteMany({ where: { token } });
       return count > 0;
     },
+
+    async deleteSessionsForUser(userId) {
+      const prisma = await db();
+      const { count } = await prisma.session.deleteMany({ where: { userId } });
+      return count;
+    },
+
+    async setPasswordHash(userId, passwordHash) {
+      const prisma = await db();
+      await prisma.user.update({ where: { id: userId }, data: { passwordHash } });
+    },
+
+    async markEmailVerified(userId, at) {
+      const prisma = await db();
+      await prisma.user.updateMany({
+        where: { id: userId, emailVerifiedAt: null },
+        data: { emailVerifiedAt: at },
+      });
+    },
+
+    async createAuthToken(token) {
+      const prisma = await db();
+      await prisma.authToken.create({ data: { ...token } });
+    },
+
+    async consumeAuthToken(tokenHash, purpose, now) {
+      const prisma = await db();
+      // One conditional UPDATE: of two concurrent spends exactly one matches.
+      const { count } = await prisma.authToken.updateMany({
+        where: { tokenHash, purpose, usedAt: null, expiresAt: { gt: now } },
+        data: { usedAt: now },
+      });
+      if (count !== 1) return null;
+      const row = await prisma.authToken.findUnique({ where: { tokenHash } });
+      return row ? { userId: row.userId } : null;
+    },
+
+    async invalidateAuthTokens(userId, purpose, now, exceptTokenHash, createdBefore) {
+      const prisma = await db();
+      await prisma.authToken.updateMany({
+        where: {
+          userId,
+          purpose,
+          usedAt: null,
+          ...(exceptTokenHash ? { NOT: { tokenHash: exceptTokenHash } } : {}),
+          ...(createdBefore ? { createdAt: { lt: createdBefore } } : {}),
+        },
+        data: { usedAt: now },
+      });
+    },
+
+    async listAuthTokensSince(userId, purpose, since) {
+      const prisma = await db();
+      const rows = await prisma.authToken.findMany({
+        where: { userId, purpose, createdAt: { gte: since } },
+        select: { tokenHash: true, createdAt: true },
+        orderBy: [{ createdAt: 'asc' }, { tokenHash: 'asc' }],
+      });
+      return rows;
+    },
+
+    async deleteAuthToken(tokenHash) {
+      const prisma = await db();
+      await prisma.authToken.deleteMany({ where: { tokenHash } });
+    },
+
+    async deleteExpiredAuthTokens(before) {
+      const prisma = await db();
+      await prisma.authToken.deleteMany({ where: { expiresAt: { lt: before } } });
+    },
   };
 }
 
@@ -172,6 +301,7 @@ export function createPrismaAuthRepository(): AuthRepository {
 export function createMongooseAuthRepository(): AuthRepository {
   const users = async () => (await import('../../mongoose/models/User')).User;
   const sessions = async () => (await import('../../mongoose/models/Session')).Session;
+  const authTokens = async () => (await import('../../mongoose/models/AuthToken')).AuthToken;
 
   const toUser = (doc: {
     _id: unknown;
@@ -179,12 +309,14 @@ export function createMongooseAuthRepository(): AuthRepository {
     name: string | null;
     role?: string;
     passwordHash?: string | null;
+    emailVerifiedAt?: Date | null;
   }): StoredUser => ({
     id: String(doc._id),
     email: doc.email,
     name: doc.name ?? null,
     role: (doc.role as UserRole) ?? 'owner',
     passwordHash: doc.passwordHash ?? null,
+    emailVerifiedAt: doc.emailVerifiedAt ?? null,
   });
 
   return {
@@ -253,6 +385,74 @@ export function createMongooseAuthRepository(): AuthRepository {
       const { deletedCount } = await Session.deleteOne({ token }).exec();
       return (deletedCount ?? 0) > 0;
     },
+
+    async deleteSessionsForUser(userId) {
+      const Session = await sessions();
+      const { deletedCount } = await Session.deleteMany({ userId }).exec();
+      return deletedCount ?? 0;
+    },
+
+    async setPasswordHash(userId, passwordHash) {
+      const User = await users();
+      await User.updateOne({ _id: userId }, { $set: { passwordHash } }).exec();
+    },
+
+    async markEmailVerified(userId, at) {
+      const User = await users();
+      await User.updateOne(
+        { _id: userId, emailVerifiedAt: null },
+        { $set: { emailVerifiedAt: at } },
+      ).exec();
+    },
+
+    async createAuthToken(token) {
+      const AuthToken = await authTokens();
+      await AuthToken.create({ ...token });
+    },
+
+    async consumeAuthToken(tokenHash, purpose, now) {
+      const AuthToken = await authTokens();
+      // One atomic find-and-update: of two concurrent spends exactly one matches.
+      const doc = await AuthToken.findOneAndUpdate(
+        { tokenHash, purpose, usedAt: null, expiresAt: { $gt: now } },
+        { $set: { usedAt: now } },
+      ).exec();
+      return doc ? { userId: String(doc.userId) } : null;
+    },
+
+    async invalidateAuthTokens(userId, purpose, now, exceptTokenHash, createdBefore) {
+      const AuthToken = await authTokens();
+      await AuthToken.updateMany(
+        {
+          userId,
+          purpose,
+          usedAt: null,
+          ...(exceptTokenHash ? { tokenHash: { $ne: exceptTokenHash } } : {}),
+          ...(createdBefore ? { createdAt: { $lt: createdBefore } } : {}),
+        },
+        { $set: { usedAt: now } },
+      ).exec();
+    },
+
+    async listAuthTokensSince(userId, purpose, since) {
+      const AuthToken = await authTokens();
+      const rows = await AuthToken.find({ userId, purpose, createdAt: { $gte: since } })
+        .select({ tokenHash: 1, createdAt: 1 })
+        .sort({ createdAt: 1, tokenHash: 1 })
+        .lean()
+        .exec();
+      return rows.map((r) => ({ tokenHash: r.tokenHash, createdAt: r.createdAt }));
+    },
+
+    async deleteAuthToken(tokenHash) {
+      const AuthToken = await authTokens();
+      await AuthToken.deleteOne({ tokenHash }).exec();
+    },
+
+    async deleteExpiredAuthTokens(before) {
+      const AuthToken = await authTokens();
+      await AuthToken.deleteMany({ expiresAt: { $lt: before } }).exec();
+    },
   };
 }
 
@@ -264,6 +464,11 @@ export function createMemoryAuthRepository(): AuthRepository {
   const usersById = new Map<string, StoredUser>();
   const usersByEmail = new Map<string, StoredUser>();
   const sessionsByToken = new Map<string, StoredSession>();
+  const tokensByHash = new Map<
+    string,
+    StoredAuthToken & { usedAt: Date | null; createdAt: Date; seq: number }
+  >();
+  let tokenSeq = 0;
   let counter = 0;
 
   const nextId = () => `mem_user_${++counter}_${Date.now().toString(36)}`;
@@ -289,6 +494,7 @@ export function createMemoryAuthRepository(): AuthRepository {
         name: input.name,
         role: input.role,
         passwordHash: input.passwordHash,
+        emailVerifiedAt: null,
       };
       usersById.set(user.id, user);
       usersByEmail.set(user.email, user);
@@ -310,6 +516,81 @@ export function createMemoryAuthRepository(): AuthRepository {
 
     async deleteSession(token) {
       return sessionsByToken.delete(token);
+    },
+
+    async deleteSessionsForUser(userId) {
+      let n = 0;
+      for (const [token, session] of sessionsByToken) {
+        if (session.userId === userId) {
+          sessionsByToken.delete(token);
+          n += 1;
+        }
+      }
+      return n;
+    },
+
+    async setPasswordHash(userId, passwordHash) {
+      const user = usersById.get(userId);
+      if (user) user.passwordHash = passwordHash;
+    },
+
+    async markEmailVerified(userId, at) {
+      const user = usersById.get(userId);
+      if (user && !user.emailVerifiedAt) user.emailVerifiedAt = at;
+    },
+
+    async createAuthToken(token) {
+      tokensByHash.set(token.tokenHash, {
+        ...token,
+        usedAt: null,
+        createdAt: token.createdAt ?? new Date(),
+        seq: (tokenSeq += 1),
+      });
+    },
+
+    async consumeAuthToken(tokenHash, purpose, now) {
+      const row = tokensByHash.get(tokenHash);
+      if (
+        !row ||
+        row.purpose !== purpose ||
+        row.usedAt ||
+        row.expiresAt.getTime() <= now.getTime()
+      ) {
+        return null;
+      }
+      row.usedAt = now;
+      return { userId: row.userId };
+    },
+
+    async invalidateAuthTokens(userId, purpose, now, exceptTokenHash, createdBefore) {
+      for (const row of tokensByHash.values()) {
+        if (
+          row.userId === userId &&
+          row.purpose === purpose &&
+          !row.usedAt &&
+          row.tokenHash !== exceptTokenHash &&
+          (!createdBefore || row.createdAt < createdBefore)
+        ) {
+          row.usedAt = now;
+        }
+      }
+    },
+
+    async listAuthTokensSince(userId, purpose, since) {
+      return [...tokensByHash.values()]
+        .filter((r) => r.userId === userId && r.purpose === purpose && r.createdAt >= since)
+        .sort((x, y) => x.createdAt.getTime() - y.createdAt.getTime() || x.seq - y.seq)
+        .map((r) => ({ tokenHash: r.tokenHash, createdAt: r.createdAt }));
+    },
+
+    async deleteAuthToken(tokenHash) {
+      tokensByHash.delete(tokenHash);
+    },
+
+    async deleteExpiredAuthTokens(before) {
+      for (const [hash, row] of tokensByHash) {
+        if (row.expiresAt < before) tokensByHash.delete(hash);
+      }
     },
   };
 }
