@@ -95,3 +95,25 @@ export function passwordResetEmail(params: {
       `If this wasn't you, ignore this email and your password stays the same.`,
   };
 }
+
+/** Email confirmation (only sent when AUTH_REQUIRE_VERIFIED_EMAIL is on). Token in the #fragment, like the reset link. */
+export function verifyEmail(params: {
+  appName: string;
+  link: string;
+  hours: number;
+}): RenderedEmail {
+  const app = esc(params.appName);
+  return {
+    subject: `Confirm your email for ${params.appName}`,
+    html: layout(
+      `<p style="margin:0 0 16px;">Confirm your email address to finish setting up your account on <strong>${app}</strong>.</p>` +
+        `<p style="margin:0 0 16px;"><a href="${href(params.link)}" style="color:#18181b;font-weight:600;">Confirm my email</a></p>` +
+        `<p style="margin:0;color:#71717a;font-size:13px;">The link expires in ${params.hours} hours. ` +
+        `If you didn't create this account, ignore this email.</p>`,
+    ),
+    text:
+      `Confirm your email address to finish setting up your account on ${params.appName}.\n\n` +
+      `Confirm: ${params.link}\n\n` +
+      `The link expires in ${params.hours} hours. If you didn't create this account, ignore this email.`,
+  };
+}
