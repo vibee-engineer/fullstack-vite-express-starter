@@ -88,13 +88,16 @@ export interface AuthRepository {
   ): Promise<{ userId: string } | null>;
   /**
    * Mark every unused token of this purpose as used (a newer one replaces them), except
-   * `exceptTokenHash`. Rows stay for the cooldown count.
+   * `exceptTokenHash`. With `createdBefore`, only rows created strictly before it are marked,
+   * so a winner replaces older links and never one a concurrent process issued after it.
+   * Rows stay for the cooldown count.
    */
   invalidateAuthTokens(
     userId: string,
     purpose: AuthTokenPurpose,
     now: Date,
     exceptTokenHash?: string,
+    createdBefore?: Date,
   ): Promise<void>;
   /**
    * Tokens of this purpose CREATED since `since` (used or not), oldest first (a same-millisecond tie is
@@ -255,7 +258,7 @@ export function createPrismaAuthRepository(): AuthRepository {
       return row ? { userId: row.userId } : null;
     },
 
-    async invalidateAuthTokens(userId, purpose, now, exceptTokenHash) {
+    async invalidateAuthTokens(userId, purpose, now, exceptTokenHash, createdBefore) {
       const prisma = await db();
       await prisma.authToken.updateMany({
         where: {
@@ -263,6 +266,7 @@ export function createPrismaAuthRepository(): AuthRepository {
           purpose,
           usedAt: null,
           ...(exceptTokenHash ? { NOT: { tokenHash: exceptTokenHash } } : {}),
+          ...(createdBefore ? { createdAt: { lt: createdBefore } } : {}),
         },
         data: { usedAt: now },
       });
@@ -416,7 +420,7 @@ export function createMongooseAuthRepository(): AuthRepository {
       return doc ? { userId: String(doc.userId) } : null;
     },
 
-    async invalidateAuthTokens(userId, purpose, now, exceptTokenHash) {
+    async invalidateAuthTokens(userId, purpose, now, exceptTokenHash, createdBefore) {
       const AuthToken = await authTokens();
       await AuthToken.updateMany(
         {
@@ -424,6 +428,7 @@ export function createMongooseAuthRepository(): AuthRepository {
           purpose,
           usedAt: null,
           ...(exceptTokenHash ? { tokenHash: { $ne: exceptTokenHash } } : {}),
+          ...(createdBefore ? { createdAt: { $lt: createdBefore } } : {}),
         },
         { $set: { usedAt: now } },
       ).exec();
@@ -557,13 +562,14 @@ export function createMemoryAuthRepository(): AuthRepository {
       return { userId: row.userId };
     },
 
-    async invalidateAuthTokens(userId, purpose, now, exceptTokenHash) {
+    async invalidateAuthTokens(userId, purpose, now, exceptTokenHash, createdBefore) {
       for (const row of tokensByHash.values()) {
         if (
           row.userId === userId &&
           row.purpose === purpose &&
           !row.usedAt &&
-          row.tokenHash !== exceptTokenHash
+          row.tokenHash !== exceptTokenHash &&
+          (!createdBefore || row.createdAt < createdBefore)
         ) {
           row.usedAt = now;
         }

@@ -42,10 +42,13 @@ export function issueAuthToken(userId: string, purpose: AuthTokenPurpose): Promi
 
 /**
  * One at a time per address inside this process. Insert-then-check alone still
- * lets two requests that insert within the same millisecond both read themselves
- * as oldest (measured on Postgres 17: 2 of 8 sent), so the in-process queue makes
- * the single-server case exact; the insert-then-check below is what holds the
- * line between several server processes. Memory is one promise per address in flight.
+ * lets two requests whose inserts overlap both read themselves as oldest
+ * (measured on Postgres 17: 2 of 8 sent), so the in-process queue makes the
+ * single-process case exact. Requests for one address served by DIFFERENT processes
+ * (two machines, or concurrent Vercel instances) can still both win, within the
+ * insert latency plus the clock skew between hosts; then two emails go out, but
+ * the winner only invalidates older links, so at least one link always works.
+ * The hourly cap bounds the overshoot. Memory is one promise per address in flight.
  */
 const queues = new Map<string, Promise<unknown>>();
 function serialized<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -75,12 +78,13 @@ async function issueOnce(userId: string, purpose: AuthTokenPurpose): Promise<str
   const now = new Date();
   const token = newSessionToken();
   const tokenHash = hashToken(token);
+  const stamp = nextStamp();
   await repo.createAuthToken({
     tokenHash,
     userId,
     purpose,
     expiresAt: new Date(now.getTime() + TOKEN_TTL_MS[purpose]),
-    createdAt: nextStamp(),
+    createdAt: stamp,
   });
   const cooldownStart = now.getTime() - COOLDOWN_MS;
   const recent = await repo.listAuthTokensSince(userId, purpose, new Date(now.getTime() - HOUR_MS));
@@ -93,7 +97,9 @@ async function issueOnce(userId: string, purpose: AuthTokenPurpose): Promise<str
     await repo.deleteAuthToken(tokenHash);
     return null;
   }
-  await repo.invalidateAuthTokens(userId, purpose, now, tokenHash);
+  // Replace only OLDER links. Two processes can both win (see serialized()); each must leave
+  // the other's newer link alive, or both links die.
+  await repo.invalidateAuthTokens(userId, purpose, now, tokenHash, stamp);
   // Postgres has no TTL index: sweep what expired a day ago, on the way past.
   await repo.deleteExpiredAuthTokens(new Date(now.getTime() - 24 * HOUR_MS));
   return token;

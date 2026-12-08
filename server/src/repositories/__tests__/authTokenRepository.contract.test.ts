@@ -167,6 +167,34 @@ for (const impl of impls) {
       });
     });
 
+    it('invalidateAuthTokens with createdBefore marks only older rows and spares a row created after', async () => {
+      const u = await user();
+      const t0 = Date.now();
+      const stamp = (ms: number) => new Date(t0 + ms);
+      const mk = async (ms: number) => {
+        const hash = unique('h');
+        await repo.createAuthToken({
+          tokenHash: hash,
+          userId: u.id,
+          purpose: 'password_reset',
+          expiresAt: future(),
+          createdAt: stamp(ms),
+        });
+        return hash;
+      };
+      const older = await mk(-10);
+      const mine = await mk(0);
+      const newer = await mk(10);
+      await repo.invalidateAuthTokens(u.id, 'password_reset', new Date(), mine, stamp(0));
+      expect(await repo.consumeAuthToken(older, 'password_reset', new Date())).toBeNull();
+      expect(await repo.consumeAuthToken(newer, 'password_reset', new Date())).toEqual({
+        userId: u.id,
+      });
+      expect(await repo.consumeAuthToken(mine, 'password_reset', new Date())).toEqual({
+        userId: u.id,
+      });
+    });
+
     it('listAuthTokensSince lists by creation time, oldest first, per user and purpose', async () => {
       const a = await user();
       const b = await user();

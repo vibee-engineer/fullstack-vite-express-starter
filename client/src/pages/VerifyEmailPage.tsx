@@ -70,7 +70,7 @@ export function VerifyEmailPage() {
           </p>
         ) : phase === 'dead' ? (
           <p className="text-sm text-muted-foreground">
-            This link is no longer valid. Ask for a new confirmation link.
+            This link is no longer valid. Use Forgot password on the sign-in page to get a new link.
           </p>
         ) : (
           <div className="space-y-3">
