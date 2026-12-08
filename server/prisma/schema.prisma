@@ -27,8 +27,12 @@ model User {
   email        String    @unique
   name         String?
   passwordHash String?
+  /// Set when the person proved they own the address (verify-email, or a
+  /// completed password reset). Only enforced when AUTH_REQUIRE_VERIFIED_EMAIL is on.
+  emailVerifiedAt DateTime?
   role         Role      @default(owner)
   sessions     Session[]
+  authTokens   AuthToken[]
   tasks        Task[]
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
@@ -46,6 +50,25 @@ model Session {
   createdAt DateTime @default(now())
 
   @@index([userId])
+}
+
+/// A single-use emailed token: password reset and email verification. Only the
+/// sha256 of the token is stored, so a database read never yields a usable link.
+/// `usedAt` is set on use AND when a newer token replaces it (the row stays, so
+/// the per-address cooldown can count recent requests). Expired rows are swept
+/// lazily (services/auth/tokens.ts).
+model AuthToken {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// 'password_reset' | 'email_verify'
+  purpose   String
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, purpose, createdAt])
 }
 
 /// An uploaded file's METADATA. The bytes live in the storage driver

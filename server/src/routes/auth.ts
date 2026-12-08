@@ -1,5 +1,5 @@
 /**
- * auth.ts — register / login / logout / me.
+ * auth.ts — register / login / logout / me / forgot-password / reset-password.
  *
  * Same four rules as tasks.ts (validate → asyncHandler → repository/service →
  * `next({status,...})` errors). The one addition is the session cookie: writes
@@ -10,8 +10,13 @@
  */
 
 import { Router } from 'express';
-import { LoginSchema, RegisterSchema } from '@shared/schemas/auth';
-import type { Login, Register } from '@shared/types';
+import {
+  EmailOnlySchema,
+  LoginSchema,
+  RegisterSchema,
+  ResetPasswordSchema,
+} from '@shared/schemas/auth';
+import type { EmailOnly, Login, Register, ResetPassword } from '@shared/types';
 
 import { asyncHandler } from '../middleware/async-handler';
 import {
@@ -20,9 +25,10 @@ import {
   readSessionCookie,
   setSessionCookie,
 } from '../middleware/auth';
-import { authLimiter } from '../middleware/rate-limit';
+import { authLimiter, emailSendLimiter } from '../middleware/rate-limit';
 import { validate } from '../middleware/validate';
 import { EmailTakenError, login, logout, register } from '../services/auth';
+import { requestPasswordReset, resetPassword } from '../services/auth/passwordReset';
 
 export const authRouter = Router();
 
@@ -85,5 +91,45 @@ authRouter.get(
   authRequired,
   asyncHandler(async (req, res) => {
     res.json({ user: req.user });
+  }),
+);
+
+/**
+ * POST /api/auth/forgot-password { email } → ALWAYS 202 { ok: true }.
+ *
+ * The same answer whether or not the address has an account (no enumeration),
+ * and whether or not the per-address cooldown stopped the send. `emailSendLimiter`
+ * counts every request per IP; authLimiter would never fire here.
+ */
+authRouter.post(
+  '/forgot-password',
+  emailSendLimiter,
+  validate(EmailOnlySchema),
+  asyncHandler(async (req, res) => {
+    await requestPasswordReset((req.body as EmailOnly).email);
+    res.status(202).json({ ok: true });
+  }),
+);
+
+/**
+ * POST /api/auth/reset-password { token, password } → 200 { user } + a fresh
+ * session cookie | 400 (bad body) | 410 RESET_LINK_INVALID (unknown, used or
+ * expired). Failures count against authLimiter, so a token can't be guessed.
+ */
+authRouter.post(
+  '/reset-password',
+  authLimiter,
+  validate(ResetPasswordSchema),
+  asyncHandler(async (req, res, next) => {
+    const result = await resetPassword(req.body as ResetPassword);
+    if (!result) {
+      return next({
+        status: 410,
+        message: 'This reset link has expired or was already used. Ask for a new one.',
+        code: 'RESET_LINK_INVALID',
+      });
+    }
+    setSessionCookie(res, result.token);
+    res.json({ user: result.user });
   }),
 );

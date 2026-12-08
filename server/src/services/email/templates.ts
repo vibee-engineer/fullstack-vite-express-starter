@@ -1,5 +1,5 @@
 /**
- * templates.ts — THE REFERENCE EMAIL TEMPLATE. Copy `welcomeEmail` per email.
+ * templates.ts — THE REFERENCE EMAIL TEMPLATE. Copy `welcomeEmail` per email. (`passwordResetEmail` and `verifyEmail` are the auth ones; the welcome email is documented but NOT wired to register.)
  *
  * A template is a pure function: data in, `{ subject, html, text }` out. Always
  * return BOTH html and text — text is what keeps you out of spam folders and is
@@ -61,5 +61,37 @@ export function welcomeEmail(params: { name?: string | null; appName: string }):
       `Thanks for signing up for ${params.appName}. Your account is ready — ` +
       `you can log in any time.\n\n` +
       `If you didn't create this account, you can ignore this email.`,
+  };
+}
+
+/** Escape a URL for an href attribute (the link is built by us, but never trust a base). */
+function href(url: string): string {
+  return esc(url);
+}
+
+/**
+ * Password reset email. The link carries the token in the #fragment, not the
+ * query: a fragment is never sent to a server, so it stays out of nginx access
+ * logs, the Referer header and page-view tags.
+ */
+export function passwordResetEmail(params: {
+  appName: string;
+  link: string;
+  minutes: number;
+}): RenderedEmail {
+  const app = esc(params.appName);
+  return {
+    subject: `Reset your password for ${params.appName}`,
+    html: layout(
+      `<p style="margin:0 0 16px;">Someone asked to reset the password for your account on <strong>${app}</strong>.</p>` +
+        `<p style="margin:0 0 16px;"><a href="${href(params.link)}" style="color:#18181b;font-weight:600;">Choose a new password</a></p>` +
+        `<p style="margin:0;color:#71717a;font-size:13px;">The link works once and expires in ${params.minutes} minutes. ` +
+        `If this wasn't you, ignore this email and your password stays the same.</p>`,
+    ),
+    text:
+      `Someone asked to reset the password for your account on ${params.appName}.\n\n` +
+      `Choose a new password: ${params.link}\n\n` +
+      `The link works once and expires in ${params.minutes} minutes. ` +
+      `If this wasn't you, ignore this email and your password stays the same.`,
   };
 }

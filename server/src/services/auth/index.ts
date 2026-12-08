@@ -44,7 +44,8 @@ function repo(): AuthRepository {
   return getAuthRepository();
 }
 
-async function issueSession(user: StoredUser): Promise<SessionResult> {
+/** Create a session row for a user. Shared with passwordReset.ts, which starts a fresh session after a reset. */
+export async function issueSession(user: StoredUser): Promise<SessionResult> {
   const token = newSessionToken();
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
   await repo().createSession({ token, userId: user.id, expiresAt });

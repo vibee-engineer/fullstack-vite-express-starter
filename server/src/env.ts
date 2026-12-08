@@ -22,6 +22,8 @@ const EnvSchema = z
      * services/auth/appUrl.ts. Plain string on purpose: a typo must not crash boot.
      */
     APP_URL: z.string().optional(),
+    /** The name emails use for the app ("... your account on <APP_NAME>"). Default "the app". */
+    APP_NAME: z.string().trim().min(1).max(80).default('the app'),
     /**
      * Dev-only escape hatch. `SKIP_DB=1 npm run dev` boots the API with an
      * in-memory repository so you can work on the client before Postgres or

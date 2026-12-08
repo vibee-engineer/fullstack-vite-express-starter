@@ -13,8 +13,9 @@
  * - The memory store is per process. Behind more than one server instance,
  *   pass `store: new RedisStore(...)` from `rate-limit-redis`.
  *
- * Add it to any other endpoint that can be brute-forced (password reset,
- * invite codes, OTP checks): `router.post('/reset', authLimiter, ...)`.
+ * Add it to any other endpoint that can be brute-forced (invite codes, OTP
+ * checks): `router.post('/check', authLimiter, ...)`. An endpoint that SENDS an
+ * email uses `emailSendLimiter` below instead (it counts every request).
  */
 
 import { rateLimit } from 'express-rate-limit';
@@ -31,6 +32,30 @@ export const authLimiter = rateLimit({
     res.status(options.statusCode).json({
       error: {
         message: 'Too many attempts. Wait a few minutes and try again.',
+        code: 'RATE_LIMITED',
+      },
+    });
+  },
+});
+
+/**
+ * Limiter for endpoints that SEND an email (forgot-password, resend-verification).
+ *
+ * authLimiter counts failures only (`skipSuccessfulRequests`), and these
+ * endpoints answer 202 whatever happens (so they cannot be used to find out who
+ * has an account), so it would never fire and anyone could mail-bomb an address
+ * and burn the app's provider quota. This one counts EVERY request per client IP.
+ * The per-address cooldown in services/auth/tokens.ts is the second layer.
+ */
+export const emailSendLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: env.EMAIL_RATE_LIMIT,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  handler: (_req, res, _next, options) => {
+    res.status(options.statusCode).json({
+      error: {
+        message: 'Too many requests. Wait a few minutes and try again.',
         code: 'RATE_LIMITED',
       },
     });
