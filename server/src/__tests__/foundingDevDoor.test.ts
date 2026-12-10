@@ -55,6 +55,7 @@ describe('numbers door with a token', () => {
 
   it('never logs the bearer: the door runs before the logger', async () => {
     const app = createApp({ prisma: prismaStub });
+    lines.length = 0; // drop the package's own boot notes (now routed to pino); only request lines matter here
     const ok = await request(app)
       .post('/api/fdev/mcp')
       .set('Authorization', `Bearer ${TOKEN}`)

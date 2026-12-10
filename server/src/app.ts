@@ -28,10 +28,21 @@ export function createApp(opts: { prisma?: unknown } = {}) {
   // Postgres only: Mongo apps pass no prisma and never load the package.
   if (opts.prisma) {
     const { mountFoundingDev } = createRequire(import.meta.url)('@founding-dev/app-mcp');
-    mountFoundingDev(app, { prisma: opts.prisma, metadata: 'postgres' });
+    // The package has no `error` on this logger, so its one "not mounted" note goes to pino, not stderr.
+    mountFoundingDev(app, {
+      prisma: opts.prisma,
+      metadata: 'postgres',
+      logger: { log: (m: string) => logger.info(m) },
+    });
   }
 
-  app.use(pinoHttp({ logger, redact: ['req.headers.authorization', 'req.headers.cookie'] }));
+  app.use(
+    pinoHttp({
+      logger,
+      // set-cookie carries the live session token on register, login and reset-password.
+      redact: ['req.headers.authorization', 'req.headers.cookie', 'res.headers["set-cookie"]'],
+    }),
+  );
   app.use(helmetMiddleware);
   app.use(corsMiddleware);
   app.use(express.json({ limit: '1mb' }));
