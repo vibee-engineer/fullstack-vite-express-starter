@@ -1,3 +1,5 @@
+import { createRequire } from 'node:module';
+
 import express from 'express';
 import pinoHttp from 'pino-http';
 
@@ -11,7 +13,7 @@ import { apiRouter } from './routes';
  * createApp — factory. Kept factory-shaped (not top-level exports) so
  * integration tests can `createApp()` per suite without side effects.
  */
-export function createApp() {
+export function createApp(opts: { prisma?: unknown } = {}) {
   const app = express();
 
   // Trust the private hops in front of us (nginx in compose, Fly's proxy over
@@ -21,7 +23,26 @@ export function createApp() {
   // trusts any client-sent header (rate limits and audit IPs become spoofable).
   app.set('trust proxy', ['loopback', 'linklocal', 'uniquelocal']);
 
-  app.use(pinoHttp({ logger }));
+  // Founding.dev numbers door: keep it. It mounts nothing until the live app has its key.
+  // First on purpose: before pinoHttp (the bearer must never reach a log) and before sign-in.
+  // Postgres only: Mongo apps pass no prisma and never load the package.
+  if (opts.prisma) {
+    const { mountFoundingDev } = createRequire(import.meta.url)('@founding-dev/app-mcp');
+    // The package has no `error` on this logger, so its one "not mounted" note goes to pino, not stderr.
+    mountFoundingDev(app, {
+      prisma: opts.prisma,
+      metadata: 'postgres',
+      logger: { log: (m: string) => logger.info(m) },
+    });
+  }
+
+  app.use(
+    pinoHttp({
+      logger,
+      // set-cookie carries the live session token on register, login and reset-password.
+      redact: ['req.headers.authorization', 'req.headers.cookie', 'res.headers["set-cookie"]'],
+    }),
+  );
   app.use(helmetMiddleware);
   app.use(corsMiddleware);
   app.use(express.json({ limit: '1mb' }));

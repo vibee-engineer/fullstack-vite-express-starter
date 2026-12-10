@@ -224,7 +224,7 @@ fullstack-vite-express-starter/
 - **`prisma/seed.ts`** — idempotent seed: upsert 1 example user. Runs via `npm run db:seed`.
 
 - **`src/index.ts`** — imports app, env, logger, prisma/mongoose. On boot: validate env → connect db → app.listen(env.PORT, () => logger.info(`listening on ${env.PORT}`)). Graceful shutdown on SIGTERM/SIGINT.
-- **`src/app.ts`** — factory: `export function createApp() { const app = express(); app.use(pinoHttp({ logger })); app.use(helmet()); app.use(cors({ origin: env.ALLOWED_ORIGIN })); app.use(express.json({ limit: '1mb' })); app.use('/api', routes); app.use(errorMiddleware); return app; }`. Testable in isolation.
+- **`src/app.ts`** — factory: `export function createApp({ prisma }) { const app = express(); /* Postgres only: mountFoundingDev(app, { prisma, metadata: 'postgres' }) first, before the logger and sign-in */ app.use(pinoHttp({ logger, redact: [authorization, cookie, res set-cookie] })); app.use(helmet()); app.use(cors({ origin: env.ALLOWED_ORIGIN })); app.use(express.json({ limit: '1mb' })); app.use('/api', routes); app.use(errorMiddleware); return app; }`. Testable in isolation.
 - **`src/env.ts`** — zod schema for `process.env`. Parses PORT, NODE_ENV, DATABASE_URL/MONGO_URL, ALLOWED_ORIGIN. Throws at boot if invalid — fail fast on misconfig.
 - **`src/logger.ts`** — pino instance. Pretty transport in dev, JSON in prod.
 

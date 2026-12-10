@@ -13,14 +13,16 @@ import { logger } from './logger';
  *   5. Wire graceful shutdown on SIGTERM/SIGINT.
  */
 async function main() {
+  let prisma: unknown; // Postgres only: Mongo and SKIP_DB boots pass none, so no numbers door
   if (skipDb) {
     logger.warn(
       'SKIP_DB is set — booting without a database. Routes fall back to the ' +
         'in-memory repository; every write is lost on restart. Never use this in production.',
     );
   } else if (isPostgres) {
-    const { prisma } = await import('./db/prisma');
-    await prisma.$connect();
+    const db = await import('./db/prisma');
+    await db.prisma.$connect();
+    prisma = db.prisma;
     logger.info('postgres connected');
   } else if (isMongo) {
     const { connectMongo } = await import('./db/mongoose');
@@ -29,7 +31,7 @@ async function main() {
     logger.warn('no database configured — server will boot without persistence');
   }
 
-  const app = createApp();
+  const app = createApp({ prisma });
   const server = app.listen(env.PORT, () => {
     logger.info({ port: env.PORT, env: env.NODE_ENV }, 'server listening');
   });
