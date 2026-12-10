@@ -21,6 +21,7 @@
   "dependencies": {
     "@app/shared": "*",
     "@date-fns/tz": "^1.5.0",
+    "@founding-dev/app-mcp": "1.0.0",
     "@prisma/adapter-pg": "7.10.0",
     "@prisma/client": "7.10.0",
     "cors": "^2.8.6",

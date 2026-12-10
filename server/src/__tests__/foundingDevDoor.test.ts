@@ -13,7 +13,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  */
 const lines: string[] = [];
 vi.mock('../logger', () => ({
-  logger: pino({ level: 'info' }, new Writable({ write: (c, _e, cb) => (lines.push(String(c)), cb()) })),
+  logger: pino(
+    { level: 'info' },
+    new Writable({ write: (c, _e, cb) => (lines.push(String(c)), cb()) }),
+  ),
 }));
 
 import { createApp } from '../app';
@@ -51,12 +54,17 @@ describe('numbers door with a token', () => {
 
   it('never logs the bearer: the door runs before the logger', async () => {
     const app = createApp({ prisma: prismaStub });
-    const ok = await request(app).post('/api/fdev/mcp').set('Authorization', `Bearer ${TOKEN}`).send(tools);
+    const ok = await request(app)
+      .post('/api/fdev/mcp')
+      .set('Authorization', `Bearer ${TOKEN}`)
+      .send(tools);
     expect(ok.status).toBe(200);
     expect(lines.join('')).not.toContain(TOKEN);
+    // Redaction alone would also hide the token, so prove the ORDER: the logger never saw the door request.
+    expect(lines).toEqual([]);
   });
 
-  it('redacts authorization and cookie on the app\'s own routes too', async () => {
+  it("redacts authorization and cookie on the app's own routes too", async () => {
     const res = await request(createApp({ prisma: prismaStub }))
       .get('/api/health')
       .set('Authorization', 'Bearer SIGNIN-SECRET-1')
