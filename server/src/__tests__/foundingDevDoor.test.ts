@@ -49,7 +49,7 @@ describe('numbers door with a token', () => {
       .set('Authorization', `Bearer ${TOKEN}`)
       .send(tools);
     expect(res.status).toBe(200);
-    expect(res.headers['fdev-engine']).toBe('1.0.0');
+    expect(res.headers['fdev-engine']).toBe('1.1.0');
     expect(res.body.result.tools.map((t: { name: string }) => t.name)).toEqual(['fdev_metrics']);
   });
 
