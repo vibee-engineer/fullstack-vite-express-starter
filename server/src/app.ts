@@ -13,7 +13,7 @@ import { apiRouter } from './routes';
  * createApp — factory. Kept factory-shaped (not top-level exports) so
  * integration tests can `createApp()` per suite without side effects.
  */
-export function createApp(opts: { prisma?: unknown } = {}) {
+export function createApp(opts: { prisma?: unknown; mongoose?: unknown } = {}) {
   const app = express();
 
   // Trust the private hops in front of us (nginx in compose, Fly's proxy over
@@ -25,13 +25,14 @@ export function createApp(opts: { prisma?: unknown } = {}) {
 
   // Founding.dev numbers door: keep it. It mounts nothing until the live app has its key.
   // First on purpose: before pinoHttp (the bearer must never reach a log) and before sign-in.
-  // Postgres only: Mongo apps pass no prisma and never load the package.
-  if (opts.prisma) {
+  // Loads the package only when a database handle is passed: prisma (Postgres) or mongoose (Mongo).
+  if (opts.prisma || opts.mongoose) {
     const { mountFoundingDev } = createRequire(import.meta.url)('@founding-dev/app-mcp');
     // The package has no `error` on this logger, so its one "not mounted" note goes to pino, not stderr.
     mountFoundingDev(app, {
-      prisma: opts.prisma,
-      metadata: 'postgres',
+      ...(opts.prisma
+        ? { prisma: opts.prisma, metadata: 'postgres' }
+        : { mongoose: opts.mongoose }),
       logger: { log: (m: string) => logger.info(m) },
     });
   }

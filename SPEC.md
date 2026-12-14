@@ -224,12 +224,12 @@ fullstack-vite-express-starter/
 - **`prisma/seed.ts`** — idempotent seed: upsert 1 example user. Runs via `npm run db:seed`.
 
 - **`src/index.ts`** — imports app, env, logger, prisma/mongoose. On boot: validate env → connect db → app.listen(env.PORT, () => logger.info(`listening on ${env.PORT}`)). Graceful shutdown on SIGTERM/SIGINT.
-- **`src/app.ts`** — factory: `export function createApp({ prisma }) { const app = express(); /* Postgres only: mountFoundingDev(app, { prisma, metadata: 'postgres' }) first, before the logger and sign-in */ app.use(pinoHttp({ logger, redact: [authorization, cookie, res set-cookie] })); app.use(helmet()); app.use(cors({ origin: env.ALLOWED_ORIGIN })); app.use(express.json({ limit: '1mb' })); app.use('/api', routes); app.use(errorMiddleware); return app; }`. Testable in isolation.
+- **`src/app.ts`** — factory: `export function createApp({ prisma, mongoose }) { const app = express(); /* numbers door first, before the logger and sign-in, for whichever handle is passed: mountFoundingDev(app, { prisma, metadata: 'postgres' }) or mountFoundingDev(app, { mongoose }) */ app.use(pinoHttp({ logger, redact: [authorization, cookie, res set-cookie] })); app.use(helmet()); app.use(cors({ origin: env.ALLOWED_ORIGIN })); app.use(express.json({ limit: '1mb' })); app.use('/api', routes); app.use(errorMiddleware); return app; }`. Testable in isolation.
 - **`src/env.ts`** — zod schema for `process.env`. Parses PORT, NODE_ENV, DATABASE_URL/MONGO_URL, ALLOWED_ORIGIN. Throws at boot if invalid — fail fast on misconfig.
 - **`src/logger.ts`** — pino instance. Pretty transport in dev, JSON in prod.
 
 - **`src/db/prisma.ts`** — Prisma 7: `new PrismaClient({ adapter: new PrismaPg({ connectionString }) })` via `@prisma/adapter-pg` (see the file); a bare `new PrismaClient({ log })` throws in Prisma 7. Singleton pattern with globalThis guard so `tsx watch` doesn't leak connections.
-- **`src/db/mongoose.ts`** — `export async function connectMongo() { await mongoose.connect(env.MONGO_URL) }`. Called from index.ts before app.listen.
+- **`src/db/mongoose.ts`** — `export async function connectMongo()` — `mongoose.connect(env.MONGO_URL)`, then `registerMongoModels()` (imports every file under `mongoose/models/` and `src/models/`, so the numbers door sees all models after a restart), returns `mongoose.connection`. Called from index.ts before app.listen.
 
 - **`src/middleware/async-handler.ts`** — `export const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next)`. Every async route uses this.
 - **`src/middleware/auth.ts`** — no-op placeholder: `export const authRequired = (req, res, next) => next()`. Agent wires real auth when brief demands.
