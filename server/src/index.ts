@@ -27,8 +27,7 @@ async function main() {
     logger.info('postgres connected');
   } else if (isMongo) {
     const { connectMongo } = await import('./db/mongoose');
-    await connectMongo();
-    mongoose = (await import('mongoose')).default.connection;
+    mongoose = await connectMongo();
   } else {
     logger.warn('no database configured — server will boot without persistence');
   }

@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { Writable } from 'node:stream';
 
 import pino from 'pino';
@@ -12,6 +13,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  * (tools/list never reaches the database; the package runs SQL only through $transaction). The logger is replaced by a pino that
  * writes into `lines`, so we can read exactly what pino-http would have logged.
  */
+// The one owner of the engine version is the pin in server/package.json.
+const enginePin: string = createRequire(import.meta.url)('../../package.json').dependencies[
+  '@founding-dev/app-mcp'
+];
+
 const lines: string[] = [];
 vi.mock('../logger', () => ({
   logger: pino(
@@ -49,7 +55,7 @@ describe('numbers door with a token', () => {
       .set('Authorization', `Bearer ${TOKEN}`)
       .send(tools);
     expect(res.status).toBe(200);
-    expect(res.headers['fdev-engine']).toBe('1.1.0');
+    expect(res.headers['fdev-engine']).toBe(enginePin);
     expect(res.body.result.tools.map((t: { name: string }) => t.name)).toEqual(['fdev_metrics']);
   });
 
