@@ -18,7 +18,8 @@ import {
   setAuthRepository,
   type AuthRepository,
 } from '../../../repositories/authRepository';
-import { GoogleSignInError, signInWithGoogle, type GoogleIdentity } from '../googleLink';
+import { GoogleSignInError } from '@shared/googleSignIn';
+import { signInWithGoogle, type GoogleIdentity } from '../googleLink';
 import { verifyEmailToken } from '../emailVerification';
 import { isOwnerEmail, login, register, verifySession } from '../index';
 import { hashPassword } from '../password';
@@ -153,7 +154,7 @@ describe('signInWithGoogle: refuses', () => {
   it('an unverified Google email, and creates nothing', async () => {
     await expect(
       signInWithGoogle(identity('pat@example.com', { email_verified: false })),
-    ).rejects.toMatchObject({ code: 'email_not_verified' });
+    ).rejects.toMatchObject({ code: 'sign_in_failed' });
     expect(await repo.findUserByEmail('pat@example.com')).toBeNull();
   });
 
@@ -170,11 +171,11 @@ describe('signInWithGoogle: refuses', () => {
   it('an identity without a sub or an email', async () => {
     await expect(signInWithGoogle(identity('pat@example.com', { sub: ' ' }))).rejects.toMatchObject(
       {
-        code: 'identity_invalid',
+        code: 'sign_in_failed',
       },
     );
     await expect(signInWithGoogle(identity(''))).rejects.toMatchObject({
-      code: 'identity_invalid',
+      code: 'sign_in_failed',
     });
   });
 });
