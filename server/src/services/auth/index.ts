@@ -170,8 +170,13 @@ export async function login(input: Login): Promise<SessionResult | null> {
   // accept the small timing signal; email enumeration is already possible via
   // register's 409.
   if (!user || !user.passwordHash) return null;
-  const ok = await verifyPassword(input.password, user.passwordHash);
+  const checkedHash = user.passwordHash;
+  const ok = await verifyPassword(input.password, checkedHash);
   if (!ok) return null;
+  // The check takes a moment (scrypt). If the password was removed or changed meanwhile
+  // (a Google sign-in's D16 cleanup, a reset), that password no longer opens the account.
+  const current = await repo().findUserById(user.id);
+  if (!current || current.passwordHash !== checkedHash) return null;
   // Only AFTER the password checked out: an unconfirmed address is never revealed to a guesser.
   if (requireVerifiedEmail() && !user.emailVerifiedAt) throw new EmailNotVerifiedError();
   return issueSession(user);

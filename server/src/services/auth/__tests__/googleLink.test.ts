@@ -151,6 +151,46 @@ describe('signInWithGoogle: same email as an email + password account (D16)', ()
   });
 });
 
+describe('D16 cleanup order (an unverified account)', () => {
+  it('removes the password BEFORE ending the sessions, so no password login slips in between', async () => {
+    const existing = await passwordUser('pat@example.com', false);
+    const calls: string[] = [];
+    const setPw = repo.setPasswordHash.bind(repo);
+    const delSessions = repo.deleteSessionsForUser.bind(repo);
+    repo.setPasswordHash = async (id, hash) => {
+      calls.push('setPasswordHash');
+      return setPw(id, hash);
+    };
+    repo.deleteSessionsForUser = async (id) => {
+      calls.push('deleteSessionsForUser');
+      return delSessions(id);
+    };
+    await signInWithGoogle(identity('pat@example.com'));
+    expect(calls.indexOf('setPasswordHash')).toBeGreaterThanOrEqual(0);
+    expect(calls.indexOf('setPasswordHash')).toBeLessThan(calls.indexOf('deleteSessionsForUser'));
+    expect((await repo.findUserById(existing.id))?.passwordHash).toBeNull();
+  });
+
+  it('a password login already checking when the password is removed gets no session', async () => {
+    const existing = await passwordUser('pat@example.com', false);
+    // Remove the password on the next turn after login has read the account, which lands
+    // while its password check (scrypt, tens of ms) is still running.
+    const find = repo.findUserByEmail.bind(repo);
+    let removed: Promise<void> | undefined;
+    repo.findUserByEmail = async (email) => {
+      const found = await find(email);
+      removed = new Promise((done) =>
+        setImmediate(() => void repo.setPasswordHash(existing.id, null).then(done)),
+      );
+      return found;
+    };
+    const result = await login({ email: 'pat@example.com', password: 'password123' });
+    await removed;
+    expect(removed).toBeDefined();
+    expect(result).toBeNull();
+  });
+});
+
 describe('signInWithGoogle: refuses', () => {
   it('an unverified Google email, and creates nothing', async () => {
     await expect(

@@ -98,8 +98,10 @@ async function linkByEmail(sub: string, email: string, name: string | null): Pro
 
   if (!user.emailVerifiedAt) {
     // D16, unverified: whoever holds a session or the password may not be this person.
-    await repo.deleteSessionsForUser(user.id);
+    // Password FIRST, then the sessions: a password login can't create a session after the
+    // sweep, and one already checking the old password is refused by login()'s re-check.
     if (user.passwordHash) await repo.setPasswordHash(user.id, null);
+    await repo.deleteSessionsForUser(user.id);
     user = await markAddressVerified({ ...user, passwordHash: null });
   }
 
