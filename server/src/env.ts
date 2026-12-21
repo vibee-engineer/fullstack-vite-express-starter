@@ -167,3 +167,14 @@ export const isMongo = !skipDb && !isPostgres && Boolean(env.MONGO_URL);
 export function requireVerifiedEmail(): boolean {
   return truthy.has(String(env.AUTH_REQUIRE_VERIFIED_EMAIL ?? '').toLowerCase());
 }
+
+/**
+ * True when Founding Dev has turned "Continue with Google" on for this app:
+ * all three FDEV_AUTH_* values are set. Any one missing = the Google button,
+ * routes and owner-from-env rule stay off. Read at call time.
+ */
+export function googleSignInEnabled(): boolean {
+  return Boolean(
+    env.FDEV_AUTH_URL?.trim() && env.FDEV_AUTH_APP_ID?.trim() && env.FDEV_AUTH_APP_SECRET?.trim(),
+  );
+}
