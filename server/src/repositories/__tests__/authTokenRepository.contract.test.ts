@@ -331,8 +331,8 @@ for (const impl of impls) {
       const a = unique('setting_a');
       const b = unique('setting_b');
       expect(await repo.getSetting(a)).toBeNull();
-      await repo.setSetting(a, 'invite');
-      expect(await repo.getSetting(a)).toBe('invite');
+      await repo.setSetting(a, 'invite_only');
+      expect(await repo.getSetting(a)).toBe('invite_only');
       await repo.setSetting(a, 'anyone');
       expect(await repo.getSetting(a)).toBe('anyone');
       expect(await repo.getSetting(b)).toBeNull();

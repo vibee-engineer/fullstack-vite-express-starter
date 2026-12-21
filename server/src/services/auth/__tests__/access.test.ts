@@ -45,8 +45,8 @@ describe('signInAccess', () => {
   });
 
   it('is what the owner last set', async () => {
-    await setSignInAccess('invite');
-    expect(await signInAccess()).toBe('invite');
+    await setSignInAccess('invite_only');
+    expect(await signInAccess()).toBe('invite_only');
     await setSignInAccess('anyone');
     expect(await signInAccess()).toBe('anyone');
   });
@@ -58,15 +58,31 @@ describe('signInAccess', () => {
 });
 
 describe('mayCreateAccount', () => {
-  it('anyone may, by default', async () => {
+  const stranger = 'new@example.com';
+  const builder = ' Builder@ACME.com';
+
+  it('anyone may, by default, proven or not', async () => {
     await setSignInAccess('anyone');
-    expect(await mayCreateAccount('new@example.com')).toBe(true);
+    expect(await mayCreateAccount(stranger, { proven: true })).toBe(true);
+    expect(await mayCreateAccount(stranger, { proven: false })).toBe(true);
   });
 
-  it('invite-only: only the builder', async () => {
-    await setSignInAccess('invite');
-    expect(await mayCreateAccount('new@example.com')).toBe(false);
-    expect(await mayCreateAccount(' Builder@ACME.com')).toBe(true);
+  it('invite-only refuses a stranger, proven or not', async () => {
+    await setSignInAccess('invite_only');
+    expect(await mayCreateAccount(stranger, { proven: true })).toBe(false);
+    expect(await mayCreateAccount(stranger, { proven: false })).toBe(false);
+  });
+
+  it("invite-only lets the builder's address through only when it is proven", async () => {
+    await setSignInAccess('invite_only');
+    expect(await mayCreateAccount(builder, { proven: true })).toBe(true);
+    expect(await mayCreateAccount(builder, { proven: false })).toBe(false);
+  });
+
+  it('is permissive while Google sign-in is off (a fresh app must get its first owner)', async () => {
+    env.FDEV_AUTH_URL = undefined;
+    await setSignInAccess('invite_only');
+    expect(await mayCreateAccount(stranger, { proven: false })).toBe(true);
   });
 });
 

@@ -17,6 +17,7 @@ import {
   type AuthRepository,
 } from '../../repositories/authRepository';
 import { setEmailSender, type EmailMessage } from '../../services/email';
+import { signInWithGoogle } from '../../services/auth/googleLink';
 import { hashPassword } from '../../services/auth/password';
 
 const app = createApp();
@@ -69,7 +70,7 @@ describe('the owner-only endpoints', () => {
     ['GET /api/auth/access', (r: request.Agent) => r.get('/api/auth/access')],
     [
       'PUT /api/auth/access',
-      (r: request.Agent) => r.put('/api/auth/access').send({ access: 'invite' }),
+      (r: request.Agent) => r.put('/api/auth/access').send({ access: 'invite_only' }),
     ],
     [
       'POST /api/auth/invites',
@@ -93,9 +94,11 @@ describe('the owner-only endpoints', () => {
     const owner = await agentFor(BUILDER, 'owner');
     expect((await owner.get('/api/auth/access').expect(200)).body).toEqual({ access: 'anyone' });
     expect(
-      (await owner.put('/api/auth/access').send({ access: 'invite' }).expect(200)).body,
-    ).toEqual({ access: 'invite' });
-    expect((await owner.get('/api/auth/access').expect(200)).body).toEqual({ access: 'invite' });
+      (await owner.put('/api/auth/access').send({ access: 'invite_only' }).expect(200)).body,
+    ).toEqual({ access: 'invite_only' });
+    expect((await owner.get('/api/auth/access').expect(200)).body).toEqual({
+      access: 'invite_only',
+    });
     await owner.put('/api/auth/access').send({ access: 'anyone' }).expect(200);
     expect((await owner.get('/api/auth/access').expect(200)).body).toEqual({ access: 'anyone' });
   });
@@ -134,7 +137,7 @@ describe('invite-only cannot be walked around with the password form', () => {
     request(app).post('/api/auth/register').send({ email, password: PASSWORD });
 
   it('a stranger registering is refused 403 INVITE_REQUIRED and no row is made', async () => {
-    await repo.setSetting('signInAccess', 'invite');
+    await repo.setSetting('signInAccess', 'invite_only');
     const res = await register('stranger@example.com').expect(403);
     expect(res.body.error).toMatchObject({
       code: 'INVITE_REQUIRED',
@@ -145,17 +148,27 @@ describe('invite-only cannot be walked around with the password form', () => {
   });
 
   it('an invited address cannot register either (it has a row): it uses Google or a reset email', async () => {
-    await repo.setSetting('signInAccess', 'invite');
+    await repo.setSetting('signInAccess', 'invite_only');
     const owner = await agentFor(BUILDER, 'owner');
     await owner.post('/api/auth/invites').send({ email: 'pat@example.com' }).expect(201);
     await register('pat@example.com').expect(403);
     expect((await repo.findUserByEmail('pat@example.com'))?.passwordHash).toBeNull();
   });
 
-  it("the builder's own address may register (it is staff until proven, as before)", async () => {
-    await repo.setSetting('signInAccess', 'invite');
-    const res = await register(BUILDER).expect(201);
-    expect(res.body.user.role).toBe('staff');
+  it("the builder's address is refused too: a password form proves nothing, so a stranger cannot register as them", async () => {
+    await repo.setSetting('signInAccess', 'invite_only');
+    const res = await register(BUILDER).expect(403);
+    expect(res.body.error.code).toBe('INVITE_REQUIRED');
+    expect(res.headers['set-cookie']).toBeUndefined();
+    expect(await repo.findUserByEmail(BUILDER)).toBeNull();
+
+    // ...and the real builder then gets in through Google, proven, as owner.
+    const session = await signInWithGoogle({
+      sub: 'builder-sub',
+      email: BUILDER,
+      email_verified: true,
+    });
+    expect(session.user.role).toBe('owner');
   });
 
   it('anyone may register when access is anyone (the default)', async () => {
@@ -164,13 +177,13 @@ describe('invite-only cannot be walked around with the password form', () => {
 
   it('with Google sign-in off the setting does not lock a fresh app: the first owner can register', async () => {
     env.FDEV_AUTH_URL = undefined;
-    await repo.setSetting('signInAccess', 'invite');
+    await repo.setSetting('signInAccess', 'invite_only');
     const res = await register('first@acme.com').expect(201);
     expect(res.body.user.role).toBe('owner');
   });
 
   it('login of an existing account is unchanged under invite-only', async () => {
-    await repo.setSetting('signInAccess', 'invite');
+    await repo.setSetting('signInAccess', 'invite_only');
     await agentFor('member@acme.com', 'staff'); // asserts the 200 itself
     await request(app)
       .post('/api/auth/login')
@@ -181,7 +194,7 @@ describe('invite-only cannot be walked around with the password form', () => {
 
 describe('an invited person can set a first password by reset email', () => {
   it('invite -> forgot-password -> reset-password -> login', async () => {
-    await repo.setSetting('signInAccess', 'invite');
+    await repo.setSetting('signInAccess', 'invite_only');
     const owner = await agentFor(BUILDER, 'owner');
     await owner.post('/api/auth/invites').send({ email: 'pat@example.com' }).expect(201);
 

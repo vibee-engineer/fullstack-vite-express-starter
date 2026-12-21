@@ -3,14 +3,14 @@
  * (D15, MD-0006).
  *
  * The one owner of the invite-only rule:
- *   - the setting `signInAccess`: `anyone` (the default) or `invite`. It is the
+ *   - the setting `signInAccess`: `anyone` (the default) or `invite_only`. It is the
  *     app's own data (no env var). The agent sets the default at build time by
  *     editing SIGN_IN_ACCESS_DEFAULT; once the owner changes it on the admin page
  *     (PUT /api/auth/access) the stored value wins.
  *   - an invite is a user row with an email and no password (`createInvite`).
  *   - `mayCreateAccount`: the one yes/no googleLink asks before it creates a
  *     user (and POST /api/auth/register asks it too). Invite-only refuses an
- *     address with no row; the builder's own addresses (isOwnerEmail) always get in. A row that already exists is
+ *     address with no row; the builder's own addresses get in when proven (Google). A row that already exists is
  *     never asked about: an invited person, or anyone who signed in before the
  *     owner switched to invite-only, still signs in.
  */
@@ -42,13 +42,23 @@ export async function setSignInAccess(access: SignInAccess): Promise<SignInAcces
  * May this address get a NEW user row (a Google sign-in with no row, or a
  * password registration)? The one yes/no for both.
  *
+ * `proven`: the address was verified by whoever vouches for it (Google, through
+ * the broker). Only a proven builder address skips invite-only.
+ *
  * The setting only means something while Google sign-in is on: the builder's
  * addresses are known only then, and with it off a fresh app whose default is
- * `invite` would have nobody who could ever register as its first owner.
+ * `invite_only` would have nobody who could ever register as its first owner.
  */
-export async function mayCreateAccount(email: string): Promise<boolean> {
+export async function mayCreateAccount(
+  email: string,
+  { proven }: { proven: boolean },
+): Promise<boolean> {
   if (!googleSignInEnabled()) return true;
-  return isOwnerEmail(email) || (await signInAccess()) === 'anyone';
+  // The builder's addresses are public, so the exemption needs proof: a password
+  // form proves nothing, and a stranger typing the builder's address must not
+  // get a session. A Google sign-in proves it (email_verified is checked first).
+  if (proven && isOwnerEmail(email)) return true;
+  return (await signInAccess()) === 'anyone';
 }
 
 /**

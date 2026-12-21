@@ -263,7 +263,7 @@ describe('the builder is owner (D9)', () => {
 
 describe('invite-only (D15, MD-0006)', () => {
   beforeEach(async () => {
-    await setSignInAccess('invite');
+    await setSignInAccess('invite_only');
   });
 
   it('an address with no row is refused, and nothing is created or linked', async () => {
@@ -306,7 +306,7 @@ describe('invite-only (D15, MD-0006)', () => {
     await setSignInAccess('anyone');
     const id = identity('early@example.com');
     const first = await signInWithGoogle(id);
-    await setSignInAccess('invite');
+    await setSignInAccess('invite_only');
     expect((await signInWithGoogle(id)).user.id).toBe(first.user.id);
   });
 

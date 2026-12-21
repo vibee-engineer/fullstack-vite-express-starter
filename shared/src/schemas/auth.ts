@@ -55,10 +55,10 @@ export const VerifyEmailSchema = z.object({
 
 /**
  * Who may sign in with Google (D15, MD-0006): `anyone` with a Google account (the
- * default), or `invite` only: an address that already has a user row. Both the
+ * default), or `invite_only` only: an address that already has a user row. Both the
  * server and the owner's admin page use this list.
  */
-export const SIGN_IN_ACCESS = ['anyone', 'invite'] as const;
+export const SIGN_IN_ACCESS = ['anyone', 'invite_only'] as const;
 export const SignInAccessSchema = z.enum(SIGN_IN_ACCESS);
 
 /** PUT /api/auth/access body. */

@@ -59,7 +59,7 @@ authRouter.post(
   asyncHandler(async (req, res, next) => {
     // Invite-only (D15): a password form must not be a way around it. Invited people
     // sign in with Google, or set a first password by reset email.
-    if (!(await mayCreateAccount((req.body as Register).email))) {
+    if (!(await mayCreateAccount((req.body as Register).email, { proven: false }))) {
       return next({
         status: 403,
         message: GOOGLE_SIGN_IN_ERRORS.invite_required,
@@ -223,7 +223,7 @@ authRouter.post(
  * gets 401 whatever the role; `requireRole('owner')` then 403s staff.
  */
 
-/** GET /api/auth/access → 200 { access: 'anyone' | 'invite' } */
+/** GET /api/auth/access → 200 { access: 'anyone' | 'invite_only' } */
 authRouter.get(
   '/access',
   authRequired,
