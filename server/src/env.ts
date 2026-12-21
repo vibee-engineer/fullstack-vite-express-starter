@@ -42,6 +42,21 @@ const EnvSchema = z
      * only after email sends for real (see services/auth/emailVerification.ts).
      */
     AUTH_REQUIRE_VERIFIED_EMAIL: z.string().optional(),
+
+    // ── Continue with Google (see services/auth/googleSso.ts, googleLink.ts) ─
+    // Set by Founding Dev when the builder turns Google sign-in on. All three
+    // FDEV_AUTH_* unset = the Google button and routes stay off. Plain strings:
+    // a malformed value must not crash boot; googleSso.ts reports it instead.
+    /** The broker's origin (no path), e.g. https://api.foundingdev.com. */
+    FDEV_AUTH_URL: z.string().optional(),
+    /** This app's id at the broker. */
+    FDEV_AUTH_APP_ID: z.string().optional(),
+    /** This app's secret at the broker. Server-only; never sent to a browser. */
+    FDEV_AUTH_APP_SECRET: z.string().optional(),
+    /** The builder's Founding Dev account email: that person is this app's owner. */
+    FDEV_OWNER_EMAIL: z.string().optional(),
+    /** The builder's Google email when it differs from FDEV_OWNER_EMAIL: also owner. */
+    FDEV_OWNER_GOOGLE_EMAIL: z.string().optional(),
     // ── File uploads (see server/src/services/storage) ──────────────────────
     /** Where the local-disk storage driver writes. Default `./uploads`. */
     UPLOAD_DIR: z.string().default('uploads'),
