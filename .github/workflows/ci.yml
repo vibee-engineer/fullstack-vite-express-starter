@@ -32,8 +32,9 @@ jobs:
         run: npm run lint
 
       - name: Audit (high and above)
-        # Non-blocking: the two open advisories both need a breaking major bump
-        # (see README "Known issues"). Kept visible so a NEW high never lands
+        # Non-blocking: the open advisories each need a breaking major bump or a
+        # newer Prisma release (see README "Known issues"), so this step stays
+        # failed until those are decided. Kept visible so a NEW high never lands
         # unnoticed.
         continue-on-error: true
         run: npm audit --audit-level=high
