@@ -102,7 +102,7 @@ googleSsoRouter.get(
  * requests look local. With no token, or a missing or wrong header, it is a plain
  * 404, so a published app (no token) has no such route and a guesser learns nothing.
  *
- * 204 + the session cookie on success; 502 { error: { code } } when the broker
+ * 200 { user } + the session cookie on success (like /api/auth/login); 502 { error: { code } } when the broker
  * refuses (a published app, a wrong secret) or the user step does (`invite_required`
  * on an invite-only app: the test person has no row).
  */
@@ -117,7 +117,7 @@ googleSsoRouter.post(
     try {
       const session = await signInAsPreviewTest();
       setSessionCookie(res, session.token);
-      res.status(204).end();
+      res.json({ user: session.user });
     } catch (err) {
       if (err instanceof GoogleSignInError) {
         return next({

@@ -14,6 +14,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { createApp } from '../../app';
 import { env } from '../../env';
+import { logger } from '../../logger';
 import { GoogleSignInError } from '@shared/googleSignIn';
 
 const signInWithGoogle = vi.hoisted(() => vi.fn());
@@ -427,8 +428,11 @@ describe('POST /auth/google/preview-test (MD-0023, MD-0024)', () => {
   const call = (headers: Record<string, string> = { 'X-Fdev-Preview-Test': TOKEN }) =>
     request(app).post('/auth/google/preview-test').set(headers);
 
-  it('signs the test person in: 204, the session cookie, one broker call with only the app credentials', async () => {
-    const res = await call().expect(204);
+  it('signs the test person in: 200 { user }, the session cookie, one broker call with only the app credentials', async () => {
+    const res = await call().expect(200);
+    expect(res.body).toEqual({
+      user: { id: 'u1', email: 'ann@acme.com', name: 'Ann', role: 'owner' }, // what the user step returned
+    });
     expect(sessionCookieOf(res)).toMatch(/^session=session-token-1;.*HttpOnly/i);
     expect(res.headers.location).toBeUndefined(); // server to server: no redirect
     expect(tokenCalls).toEqual([
@@ -516,8 +520,36 @@ describe('POST /auth/google/preview-test (MD-0023, MD-0024)', () => {
     expect(sessionCookieOf(res)).toBeUndefined();
   });
 
+  it('the token, the app secret and the email are never logged', async () => {
+    const spies = (['info', 'warn', 'error', 'debug'] as const).map((level) =>
+      vi.spyOn(logger, level),
+    );
+    try {
+      await call().expect(200);
+      reply = { status: 403, body: { error: 'preview_only' } };
+      await call().expect(502);
+      reply = { status: 200, body: TEST_PERSON };
+      signInWithGoogle.mockRejectedValueOnce(new Error('db: duplicate key ann@acme.com'));
+      await call().expect(502);
+      await call({ 'X-Fdev-Preview-Test': WRONG_SAME_LENGTH }).expect(404);
+      const logged = JSON.stringify(spies.flatMap((spy) => spy.mock.calls));
+      expect(logged).toContain('preview_only'); // positive control: the broker's code is logged
+      for (const secret of [
+        TOKEN,
+        WRONG_SAME_LENGTH,
+        'app-secret-value',
+        TEST_PERSON.email,
+        'ann@acme.com',
+      ]) {
+        expect(logged).not.toContain(secret);
+      }
+    } finally {
+      spies.forEach((spy) => spy.mockRestore());
+    }
+  });
+
   it('the app secret and the token appear in no URL and no response', async () => {
-    const ok = await call().expect(204);
+    const ok = await call().expect(200);
     reply = { status: 403, body: { error: 'preview_only' } };
     const refused = await call().expect(502);
     for (const res of [ok, refused]) {
