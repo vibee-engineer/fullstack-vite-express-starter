@@ -21,5 +21,8 @@ export default defineConfig({
     setupFiles: ['./src/test/setup.ts'],
     include: ['src/**/*.test.{ts,tsx}'],
     restoreMocks: true,
+    // A test that imports '@/App' transforms the whole app tree on a cold cache:
+    // 4.5-5.3 s here before Google sign-in, over vitest's 5 s default.
+    testTimeout: 20_000,
   },
 });
