@@ -367,7 +367,14 @@ export function createMongooseAuthRepository(): AuthRepository {
   const users = async () => (await import('../../mongoose/models/User')).User;
   const sessions = async () => (await import('../../mongoose/models/Session')).Session;
   const authTokens = async () => (await import('../../mongoose/models/AuthToken')).AuthToken;
-  const identities = async () => (await import('../../mongoose/models/AuthIdentity')).AuthIdentity;
+  const identities = async () => {
+    const { AuthIdentity } = await import('../../mongoose/models/AuthIdentity');
+    // Wait for the unique (provider, subject) index: on a brand-new database it is built in
+    // the background, and the first sign-ins could race it, store two links for one identity
+    // and leave the index unbuildable for good.
+    await AuthIdentity.init();
+    return AuthIdentity;
+  };
   const settings = async () => {
     const { AppSetting } = await import('../../mongoose/models/AppSetting');
     // Wait for the unique `key` index: on a brand-new database the first concurrent
