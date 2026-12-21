@@ -90,26 +90,34 @@ function originFromFlow(encoded: string | undefined): string | null {
   }
 }
 
-function sameString(a: string, b: string): boolean {
+/** Constant-time string equality (length is not hidden). */
+export function sameString(a: string, b: string): boolean {
   const x = Buffer.from(a);
   const y = Buffer.from(b);
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
-/** Spend the code at the broker. Throws `GoogleSignInError` for every way it can fail. */
-async function redeemCode(code: string, verifier: string, origin: string) {
+/** This app's credentials at the broker. Only ever sent in a request body, never in a URL or a log. */
+function appCredentials() {
+  return {
+    app_id: (env.FDEV_AUTH_APP_ID ?? '').trim(),
+    app_secret: (env.FDEV_AUTH_APP_SECRET ?? '').trim(),
+  };
+}
+
+/**
+ * POST to a broker path and read the identity it vouches for. The one place that
+ * talks to the broker server to server: a timeout, every failure mapped to a
+ * `GoogleSignInError`, and only the broker's own error code ever logged.
+ * `what` names the call in the log line.
+ */
+async function brokerIdentity(path: string, body: Record<string, string>, what: string) {
   let res: Response;
   try {
-    res = await fetch(`${brokerOrigin()}/api/app-auth/token`, {
+    res = await fetch(`${brokerOrigin()}${path}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        app_id: (env.FDEV_AUTH_APP_ID ?? '').trim(),
-        app_secret: (env.FDEV_AUTH_APP_SECRET ?? '').trim(),
-        code,
-        code_verifier: verifier,
-        redirect_uri: redirectUri(origin),
-      }),
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(BROKER_TIMEOUT_MS),
     });
   } catch (err) {
@@ -117,11 +125,11 @@ async function redeemCode(code: string, verifier: string, origin: string) {
     throw new GoogleSignInError('sign_in_failed');
   }
   if (!res.ok) {
-    // 400/401 { error }: a reused or expired code, a wrong secret. Log the broker's code, never the request.
-    const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+    // 400/401/403 { error }: a reused or expired code, a wrong secret, a published app. Log the broker's code, never the request.
+    const refusal = (await res.json().catch(() => null)) as { error?: unknown } | null;
     logger.warn(
-      { status: res.status, error: body?.error },
-      'Google sign-in: broker refused the code',
+      { status: res.status, error: refusal?.error },
+      `Google sign-in: broker refused ${what}`,
     );
     throw new GoogleSignInError('sign_in_failed');
   }
@@ -131,6 +139,30 @@ async function redeemCode(code: string, verifier: string, origin: string) {
     throw new GoogleSignInError('sign_in_failed');
   }
   return parsed.data;
+}
+
+/** Spend the code at the broker. Throws `GoogleSignInError` for every way it can fail. */
+function redeemCode(code: string, verifier: string, origin: string) {
+  return brokerIdentity(
+    '/api/app-auth/token',
+    { ...appCredentials(), code, code_verifier: verifier, redirect_uri: redirectUri(origin) },
+    'the code',
+  );
+}
+
+/** Hand a vouched identity to googleLink (the user, the link, roles) and start the session. */
+async function startSession(identity: Awaited<ReturnType<typeof brokerIdentity>>) {
+  try {
+    return await signInWithGoogle(identity);
+  } catch (err) {
+    if (err instanceof GoogleSignInError) throw err;
+    // The name only: a database error's message can echo the person's email, and we never log emails.
+    logger.error(
+      { err: (err as Error).name },
+      'Google sign-in: linking the identity to a user failed',
+    );
+    throw new GoogleSignInError('sign_in_failed');
+  }
 }
 
 /**
@@ -158,16 +190,19 @@ export async function finishGoogleSignIn(
     throw new GoogleSignInError('sign_in_failed');
   }
 
-  const identity = await redeemCode(query.code, verifier, origin);
-  try {
-    return await signInWithGoogle(identity);
-  } catch (err) {
-    if (err instanceof GoogleSignInError) throw err;
-    // The name only: a database error's message can echo the person's email, and we never log emails.
-    logger.error(
-      { err: (err as Error).name },
-      'Google sign-in: linking the identity to a user failed',
-    );
-    throw new GoogleSignInError('sign_in_failed');
-  }
+  return startSession(await redeemCode(query.code, verifier, origin));
+}
+
+/**
+ * Preview only (MD-0023, MD-0024): ask the broker for its fake test person and sign
+ * them in, so the agent can check a Google-only app without a Google click. The
+ * broker refuses it (403 preview_only) once the app is published. The caller
+ * (routes/googleSso.ts) decides WHO may ask; this only does it.
+ */
+export function signInAsPreviewTest(): Promise<SessionResult> {
+  return brokerIdentity(
+    '/api/app-auth/preview-test-sign-in',
+    appCredentials(),
+    'the preview test sign-in',
+  ).then(startSession);
 }

@@ -18,7 +18,7 @@ import {
   type GoogleSignInErrorCode,
 } from '@shared/googleSignIn';
 
-import { googleSignInEnabled } from '../env';
+import { googleSignInEnabled, PREVIEW_TEST_HEADER, previewTestToken } from '../env';
 import { asyncHandler } from '../middleware/async-handler';
 import { isHttpsRequest, readCookie, setSessionCookie } from '../middleware/auth';
 import { requestOrigin } from '../services/auth/appUrl';
@@ -27,6 +27,8 @@ import {
   finishGoogleSignIn,
   GOOGLE_FLOW_COOKIE,
   GOOGLE_FLOW_TTL_MS,
+  sameString,
+  signInAsPreviewTest,
 } from '../services/auth/googleSso';
 
 export const googleSsoRouter = Router();
@@ -83,6 +85,47 @@ googleSsoRouter.get(
       res.redirect(302, '/');
     } catch (err) {
       if (err instanceof GoogleSignInError) return fail(res, err.code);
+      throw err;
+    }
+  }),
+);
+
+/**
+ * POST /auth/google/preview-test — PREVIEW ONLY (MD-0023, MD-0024). The agent's
+ * sign_in_to_preview calls it server side to sign in as the broker's fake test
+ * person, so a Google-only app can be checked without a Google click.
+ *
+ * The guard is a secret, not the network: the route answers only a request whose
+ * `X-Fdev-Preview-Test` header equals FDEV_PREVIEW_TEST_TOKEN (compared in constant
+ * time), a variable the platform puts in the PREVIEW env and nowhere else. Loopback
+ * or X-Forwarded-* checks would prove nothing, since nginx and Vite make outside
+ * requests look local. With no token, or a missing or wrong header, it is a plain
+ * 404, so a published app (no token) has no such route and a guesser learns nothing.
+ *
+ * 204 + the session cookie on success; 502 { error: { code } } when the broker
+ * refuses (a published app, a wrong secret) or the user step does (`invite_required`
+ * on an invite-only app: the test person has no row).
+ */
+googleSsoRouter.post(
+  '/preview-test',
+  asyncHandler(async (req, res, next) => {
+    const token = previewTestToken();
+    const presented = req.get(PREVIEW_TEST_HEADER);
+    if (!token || !presented || !sameString(presented, token)) {
+      return next({ status: 404, message: 'Not found', code: 'NOT_FOUND' });
+    }
+    try {
+      const session = await signInAsPreviewTest();
+      setSessionCookie(res, session.token);
+      res.status(204).end();
+    } catch (err) {
+      if (err instanceof GoogleSignInError) {
+        return next({
+          status: 502,
+          message: 'The preview test sign-in did not work.',
+          code: err.code,
+        });
+      }
       throw err;
     }
   }),
