@@ -263,6 +263,14 @@ describe('GET /auth/google/callback: the app refuses', () => {
     expect(sessionCookieOf(res)).toBeUndefined();
   });
 
+  it('shows invite_required when the user step refuses a stranger (invite-only)', async () => {
+    signInWithGoogle.mockRejectedValue(new GoogleSignInError('invite_required'));
+    const { cookie, state } = await start();
+    const res = await callback(cookie, { code: 'c', state }).expect(302);
+    expect(res.headers.location).toBe('/login?google_error=invite_required');
+    expect(sessionCookieOf(res)).toBeUndefined();
+  });
+
   it('keeps a specific code the user step throws (the invite-only rule uses this)', async () => {
     signInWithGoogle.mockRejectedValue(new GoogleSignInError('domain_not_allowed'));
     const { cookie, state } = await start();

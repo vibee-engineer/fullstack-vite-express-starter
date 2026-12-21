@@ -52,3 +52,14 @@ export const ResetPasswordSchema = z.object({
 export const VerifyEmailSchema = z.object({
   token: z.string().min(16).max(256),
 });
+
+/**
+ * Who may sign in with Google (D15, MD-0006): `anyone` with a Google account (the
+ * default), or `invite_only` only: an address that already has a user row. Both the
+ * server and the owner's admin page use this list.
+ */
+export const SIGN_IN_ACCESS = ['anyone', 'invite_only'] as const;
+export const SignInAccessSchema = z.enum(SIGN_IN_ACCESS);
+
+/** PUT /api/auth/access body. */
+export const SetSignInAccessSchema = z.object({ access: SignInAccessSchema });

@@ -95,6 +95,10 @@ export interface AuthRepository {
    * the identity is linked to afterwards, which is the earlier winner's on a lost race.
    */
   linkIdentity(identity: StoredIdentity): Promise<string>;
+  /** An app setting (a small string value), or `null` when it was never set. */
+  getSetting(key: string): Promise<string | null>;
+  /** Create or replace an app setting. */
+  setSetting(key: string, value: string): Promise<void>;
   /** Stamp `emailVerifiedAt` unless it is already set. */
   markEmailVerified(userId: string, at: Date): Promise<void>;
   createAuthToken(token: StoredAuthToken): Promise<void>;
@@ -283,6 +287,17 @@ export function createPrismaAuthRepository(): AuthRepository {
       }
     },
 
+    async getSetting(key) {
+      const prisma = await db();
+      const row = await prisma.appSetting.findUnique({ where: { key } });
+      return row ? row.value : null;
+    },
+
+    async setSetting(key, value) {
+      const prisma = await db();
+      await prisma.appSetting.upsert({ where: { key }, create: { key, value }, update: { value } });
+    },
+
     async markEmailVerified(userId, at) {
       const prisma = await db();
       await prisma.user.updateMany({
@@ -352,7 +367,21 @@ export function createMongooseAuthRepository(): AuthRepository {
   const users = async () => (await import('../../mongoose/models/User')).User;
   const sessions = async () => (await import('../../mongoose/models/Session')).Session;
   const authTokens = async () => (await import('../../mongoose/models/AuthToken')).AuthToken;
-  const identities = async () => (await import('../../mongoose/models/AuthIdentity')).AuthIdentity;
+  const identities = async () => {
+    const { AuthIdentity } = await import('../../mongoose/models/AuthIdentity');
+    // Wait for the unique (provider, subject) index: on a brand-new database it is built in
+    // the background, and the first sign-ins could race it, store two links for one identity
+    // and leave the index unbuildable for good.
+    await AuthIdentity.init();
+    return AuthIdentity;
+  };
+  const settings = async () => {
+    const { AppSetting } = await import('../../mongoose/models/AppSetting');
+    // Wait for the unique `key` index: on a brand-new database the first concurrent
+    // upserts would otherwise race its build and could store two rows for one key.
+    await AppSetting.init();
+    return AppSetting;
+  };
 
   const toUser = (doc: {
     _id: unknown;
@@ -475,6 +504,17 @@ export function createMongooseAuthRepository(): AuthRepository {
       }
     },
 
+    async getSetting(key) {
+      const AppSetting = await settings();
+      const row = await AppSetting.findOne({ key }).exec();
+      return row ? row.value : null;
+    },
+
+    async setSetting(key, value) {
+      const AppSetting = await settings();
+      await AppSetting.updateOne({ key }, { $set: { value } }, { upsert: true }).exec();
+    },
+
     async markEmailVerified(userId, at) {
       const User = await users();
       await User.updateOne(
@@ -544,6 +584,7 @@ export function createMemoryAuthRepository(): AuthRepository {
   const sessionsByToken = new Map<string, StoredSession>();
   const identityUser = new Map<string, string>();
   const identityKey = (provider: string, subject: string) => `${provider}\u0000${subject}`;
+  const settingsByKey = new Map<string, string>();
   const tokensByHash = new Map<
     string,
     StoredAuthToken & { usedAt: Date | null; createdAt: Date; seq: number }
@@ -630,6 +671,14 @@ export function createMemoryAuthRepository(): AuthRepository {
       if (existing) return existing;
       identityUser.set(key, userId);
       return userId;
+    },
+
+    async getSetting(key) {
+      return settingsByKey.get(key) ?? null;
+    },
+
+    async setSetting(key, value) {
+      settingsByKey.set(key, value);
     },
 
     async markEmailVerified(userId, at) {

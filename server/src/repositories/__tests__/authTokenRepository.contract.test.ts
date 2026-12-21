@@ -326,5 +326,22 @@ for (const impl of impls) {
         userId: u.id,
       });
     });
+
+    it('getSetting is null until set; setSetting creates, then replaces; keys are independent', async () => {
+      const a = unique('setting_a');
+      const b = unique('setting_b');
+      expect(await repo.getSetting(a)).toBeNull();
+      await repo.setSetting(a, 'invite_only');
+      expect(await repo.getSetting(a)).toBe('invite_only');
+      await repo.setSetting(a, 'anyone');
+      expect(await repo.getSetting(a)).toBe('anyone');
+      expect(await repo.getSetting(b)).toBeNull();
+    });
+
+    it('setSetting is safe to race: 8 concurrent first writes leave one value, no error', async () => {
+      const key = unique('setting_race');
+      await Promise.all(Array.from({ length: 8 }, (_, i) => repo.setSetting(key, `v${i}`)));
+      expect(await repo.getSetting(key)).toMatch(/^v[0-7]$/);
+    });
   });
 }
