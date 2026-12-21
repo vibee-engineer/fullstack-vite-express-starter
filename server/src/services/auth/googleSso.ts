@@ -22,6 +22,8 @@ import {
 
 import { env } from '../../env';
 import { logger } from '../../logger';
+import { EmailTakenError } from '../../repositories/authRepository';
+import { createInvite } from './access';
 import { signInWithGoogle } from './googleLink';
 import type { SessionResult } from './index';
 
@@ -90,26 +92,34 @@ function originFromFlow(encoded: string | undefined): string | null {
   }
 }
 
-function sameString(a: string, b: string): boolean {
+/** Constant-time string equality (length is not hidden). */
+export function sameString(a: string, b: string): boolean {
   const x = Buffer.from(a);
   const y = Buffer.from(b);
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
-/** Spend the code at the broker. Throws `GoogleSignInError` for every way it can fail. */
-async function redeemCode(code: string, verifier: string, origin: string) {
+/** This app's credentials at the broker. Only ever sent in a request body, never in a URL or a log. */
+function appCredentials() {
+  return {
+    app_id: (env.FDEV_AUTH_APP_ID ?? '').trim(),
+    app_secret: (env.FDEV_AUTH_APP_SECRET ?? '').trim(),
+  };
+}
+
+/**
+ * POST to a broker path and read the identity it vouches for. The one place that
+ * talks to the broker server to server: a timeout, every failure mapped to a
+ * `GoogleSignInError`, and only the broker's own error code ever logged.
+ * `what` names the call in the log line.
+ */
+async function brokerIdentity(path: string, body: Record<string, string>, what: string) {
   let res: Response;
   try {
-    res = await fetch(`${brokerOrigin()}/api/app-auth/token`, {
+    res = await fetch(`${brokerOrigin()}${path}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        app_id: (env.FDEV_AUTH_APP_ID ?? '').trim(),
-        app_secret: (env.FDEV_AUTH_APP_SECRET ?? '').trim(),
-        code,
-        code_verifier: verifier,
-        redirect_uri: redirectUri(origin),
-      }),
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(BROKER_TIMEOUT_MS),
     });
   } catch (err) {
@@ -117,11 +127,11 @@ async function redeemCode(code: string, verifier: string, origin: string) {
     throw new GoogleSignInError('sign_in_failed');
   }
   if (!res.ok) {
-    // 400/401 { error }: a reused or expired code, a wrong secret. Log the broker's code, never the request.
-    const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+    // 400/401/403 { error }: a reused or expired code, a wrong secret, a published app. Log the broker's code, never the request.
+    const refusal = (await res.json().catch(() => null)) as { error?: unknown } | null;
     logger.warn(
-      { status: res.status, error: body?.error },
-      'Google sign-in: broker refused the code',
+      { status: res.status, error: refusal?.error },
+      `Google sign-in: broker refused ${what}`,
     );
     throw new GoogleSignInError('sign_in_failed');
   }
@@ -131,6 +141,30 @@ async function redeemCode(code: string, verifier: string, origin: string) {
     throw new GoogleSignInError('sign_in_failed');
   }
   return parsed.data;
+}
+
+/** Spend the code at the broker. Throws `GoogleSignInError` for every way it can fail. */
+function redeemCode(code: string, verifier: string, origin: string) {
+  return brokerIdentity(
+    '/api/app-auth/token',
+    { ...appCredentials(), code, code_verifier: verifier, redirect_uri: redirectUri(origin) },
+    'the code',
+  );
+}
+
+/** Hand a vouched identity to googleLink (the user, the link, roles) and start the session. */
+async function startSession(identity: Awaited<ReturnType<typeof brokerIdentity>>) {
+  try {
+    return await signInWithGoogle(identity);
+  } catch (err) {
+    if (err instanceof GoogleSignInError) throw err;
+    // The name only: a database error's message can echo the person's email, and we never log emails.
+    logger.error(
+      { err: (err as Error).name },
+      'Google sign-in: linking the identity to a user failed',
+    );
+    throw new GoogleSignInError('sign_in_failed');
+  }
 }
 
 /**
@@ -158,16 +192,42 @@ export async function finishGoogleSignIn(
     throw new GoogleSignInError('sign_in_failed');
   }
 
-  const identity = await redeemCode(query.code, verifier, origin);
+  return startSession(await redeemCode(query.code, verifier, origin));
+}
+
+/**
+ * Make sure the preview test person has a user row, so an invite-only app lets them
+ * in (D20, lead-b-D-0005). This is the ONLY place that invites on someone's behalf:
+ * mayCreateAccount and every other path are unchanged, so a real stranger is still
+ * refused. A row that is already there (EmailTakenError) is fine.
+ */
+async function ensureTestPersonRow(email: string): Promise<void> {
   try {
-    return await signInWithGoogle(identity);
+    await createInvite(email);
   } catch (err) {
-    if (err instanceof GoogleSignInError) throw err;
-    // The name only: a database error's message can echo the person's email, and we never log emails.
+    if (err instanceof EmailTakenError) return;
+    // The name only: a database error's message can echo the email, and we never log emails.
     logger.error(
       { err: (err as Error).name },
-      'Google sign-in: linking the identity to a user failed',
+      'Google sign-in: could not add the preview test person',
     );
     throw new GoogleSignInError('sign_in_failed');
   }
+}
+
+/**
+ * Preview only (MD-0023, MD-0024): ask the broker for its fake test person and sign
+ * them in, so the agent can check a Google-only app without a Google click. The
+ * broker refuses it (403 preview_only) once the app is published. On an
+ * invite-only app the person is first given a row (ensureTestPersonRow). The caller
+ * (routes/googleSso.ts) decides WHO may ask; this only does it.
+ */
+export async function signInAsPreviewTest(): Promise<SessionResult> {
+  const identity = await brokerIdentity(
+    '/api/app-auth/preview-test-sign-in',
+    appCredentials(),
+    'the preview test sign-in',
+  );
+  await ensureTestPersonRow(identity.email);
+  return startSession(identity);
 }

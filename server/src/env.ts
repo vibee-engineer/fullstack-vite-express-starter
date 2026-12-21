@@ -57,6 +57,12 @@ const EnvSchema = z
     FDEV_OWNER_EMAIL: z.string().optional(),
     /** The builder's Google email when it differs from FDEV_OWNER_EMAIL: also owner. */
     FDEV_OWNER_GOOGLE_EMAIL: z.string().optional(),
+    /**
+     * PREVIEW ONLY. A random secret (32 bytes) the platform puts in the preview env and
+     * never in a published app's. It switches on POST /auth/google/preview-test, which
+     * only a caller holding it (header X-Fdev-Preview-Test) can use. See previewTestToken().
+     */
+    FDEV_PREVIEW_TEST_TOKEN: z.string().optional(),
     // ── File uploads (see server/src/services/storage) ──────────────────────
     /** Where the local-disk storage driver writes. Default `./uploads`. */
     UPLOAD_DIR: z.string().default('uploads'),
@@ -177,4 +183,21 @@ export function googleSignInEnabled(): boolean {
   return Boolean(
     env.FDEV_AUTH_URL?.trim() && env.FDEV_AUTH_APP_ID?.trim() && env.FDEV_AUTH_APP_SECRET?.trim(),
   );
+}
+
+/** The header a caller of the preview test sign-in sends, with the token as its value. */
+export const PREVIEW_TEST_HEADER = 'x-fdev-preview-test';
+
+/** 32 random bytes are at least 43 characters in any common encoding; anything shorter is not a token. */
+const PREVIEW_TEST_TOKEN_MIN_LENGTH = 32;
+
+/**
+ * The preview test sign-in's secret, or `null` when it is off: unset, blank or too
+ * short to be a real token. The route exists only while this is non-null (and Google
+ * sign-in is on), so a published app, which never gets the variable, has no such route.
+ * Read at call time.
+ */
+export function previewTestToken(): string | null {
+  const token = env.FDEV_PREVIEW_TEST_TOKEN?.trim() ?? '';
+  return token.length >= PREVIEW_TEST_TOKEN_MIN_LENGTH ? token : null;
 }

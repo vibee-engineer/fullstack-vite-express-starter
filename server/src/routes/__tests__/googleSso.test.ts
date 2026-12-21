@@ -14,6 +14,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { createApp } from '../../app';
 import { env } from '../../env';
+import { logger } from '../../logger';
+import {
+  createMemoryAuthRepository,
+  setAuthRepository,
+  type AuthRepository,
+} from '../../repositories/authRepository';
 import { GoogleSignInError } from '@shared/googleSignIn';
 
 const signInWithGoogle = vi.hoisted(() => vi.fn());
@@ -69,6 +75,7 @@ afterEach(() => {
   env.FDEV_AUTH_APP_ID = undefined;
   env.FDEV_AUTH_APP_SECRET = undefined;
   env.APP_URL = undefined;
+  env.FDEV_PREVIEW_TEST_TOKEN = undefined;
 });
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -404,5 +411,237 @@ describe('redirect_uri follows the host the person is on (MD-0011)', () => {
     expect(res.headers.location).toBe('/login?google_error=sign_in_failed');
     expect(sessionCookieOf(res)).toBeUndefined();
     expect(signInWithGoogle).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /auth/google/preview-test (MD-0023, MD-0024)', () => {
+  const TOKEN = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90'; // 64 hex = 32 bytes
+  const WRONG_SAME_LENGTH = 'f'.repeat(TOKEN.length);
+  const TEST_PERSON = {
+    sub: 'per-app-test-sub',
+    email: 'preview-test-user@example.invalid',
+    email_verified: true,
+    name: 'Preview test user',
+    picture: null,
+  };
+
+  let repo: AuthRepository;
+  beforeEach(() => {
+    env.FDEV_PREVIEW_TEST_TOKEN = TOKEN;
+    reply = { status: 200, body: TEST_PERSON };
+    repo = createMemoryAuthRepository(); // signInAsPreviewTest ensures the test person's row
+    setAuthRepository(repo);
+  });
+  afterEach(() => setAuthRepository(null));
+
+  const call = (headers: Record<string, string> = { 'X-Fdev-Preview-Test': TOKEN }) =>
+    request(app).post('/auth/google/preview-test').set(headers);
+
+  it('signs the test person in: 200 { user }, the session cookie, one broker call with only the app credentials', async () => {
+    const res = await call().expect(200);
+    expect(res.body).toEqual({
+      user: { id: 'u1', email: 'ann@acme.com', name: 'Ann', role: 'owner' }, // what the user step returned
+    });
+    expect(sessionCookieOf(res)).toMatch(/^session=session-token-1;.*HttpOnly/i);
+    expect(res.headers.location).toBeUndefined(); // server to server: no redirect
+    expect(tokenCalls).toEqual([
+      {
+        url: '/api/app-auth/preview-test-sign-in',
+        body: { app_id: 'app_123', app_secret: 'app-secret-value' },
+      },
+    ]);
+    expect(signInWithGoogle).toHaveBeenCalledWith(TEST_PERSON);
+  });
+
+  it.each([
+    ['no token is configured (a published app)', () => (env.FDEV_PREVIEW_TEST_TOKEN = undefined)],
+    ['the token is blank', () => (env.FDEV_PREVIEW_TEST_TOKEN = '   ')],
+    ['the token is too short to be one', () => (env.FDEV_PREVIEW_TEST_TOKEN = 'short-token')],
+  ])('404 and no broker call when %s, even with a matching header', async (_n, configure) => {
+    configure();
+    const sent = env.FDEV_PREVIEW_TEST_TOKEN ?? '';
+    const res = await call({ 'X-Fdev-Preview-Test': sent || TOKEN }).expect(404);
+    expect(tokenCalls).toHaveLength(0);
+    expect(sessionCookieOf(res)).toBeUndefined();
+    expect(signInWithGoogle).not.toHaveBeenCalled();
+  });
+
+  it('404 when Google sign-in is off, even with the token and header', async () => {
+    env.FDEV_AUTH_URL = undefined;
+    await call().expect(404);
+    expect(tokenCalls).toHaveLength(0);
+  });
+
+  it.each([
+    ['no header', {}],
+    ['an empty header', { 'X-Fdev-Preview-Test': '' }],
+    ['a wrong header of the same length', { 'X-Fdev-Preview-Test': WRONG_SAME_LENGTH }],
+    ['a wrong header of another length', { 'X-Fdev-Preview-Test': 'nope' }],
+    ['the token as a prefix only', { 'X-Fdev-Preview-Test': TOKEN.slice(0, -1) }],
+    ['the token with extra characters', { 'X-Fdev-Preview-Test': `${TOKEN}x` }],
+  ])('404 with %s: nothing is called, nothing is set, nothing is revealed', async (_n, headers) => {
+    const res = await call(headers).expect(404);
+    expect(res.body.error.code).toBe('NOT_FOUND');
+    expect(tokenCalls).toHaveLength(0);
+    expect(sessionCookieOf(res)).toBeUndefined();
+    expect(signInWithGoogle).not.toHaveBeenCalled();
+  });
+
+  it('is not a guard to look local: loopback, forwarded or not, it needs the header', async () => {
+    await request(app).post('/auth/google/preview-test').expect(404); // supertest connects over loopback
+    await request(app)
+      .post('/auth/google/preview-test')
+      .set({ 'X-Forwarded-For': '127.0.0.1', 'X-Forwarded-Host': 'localhost' })
+      .expect(404);
+    expect(tokenCalls).toHaveLength(0);
+  });
+
+  it('accepts a POST only', async () => {
+    await request(app)
+      .get('/auth/google/preview-test')
+      .set('X-Fdev-Preview-Test', TOKEN)
+      .expect(404);
+    expect(tokenCalls).toHaveLength(0);
+  });
+
+  it.each([
+    [403, 'preview_only'], // the app is published: the broker refuses
+    [401, 'invalid_app_secret'],
+    [400, 'sign_in_disabled'],
+  ])('a broker %i %s is a 502 sign_in_failed, no session', async (status, error) => {
+    reply = { status, body: { error } };
+    const res = await call().expect(502);
+    expect(res.body.error.code).toBe('sign_in_failed');
+    expect(sessionCookieOf(res)).toBeUndefined();
+    expect(signInWithGoogle).not.toHaveBeenCalled();
+  });
+
+  it('the broker being unreachable is the same 502', async () => {
+    env.FDEV_AUTH_URL = 'http://127.0.0.1:1';
+    const res = await call().expect(502);
+    expect(res.body.error.code).toBe('sign_in_failed');
+  });
+
+  it('an invite-only app refuses the test person (no row): 502 invite_required, no session', async () => {
+    signInWithGoogle.mockRejectedValue(new GoogleSignInError('invite_required'));
+    const res = await call().expect(502);
+    expect(res.body.error.code).toBe('invite_required');
+    expect(sessionCookieOf(res)).toBeUndefined();
+  });
+
+  it('the token, the app secret and the email are never logged', async () => {
+    const spies = (['info', 'warn', 'error', 'debug'] as const).map((level) =>
+      vi.spyOn(logger, level),
+    );
+    try {
+      await call().expect(200);
+      reply = { status: 403, body: { error: 'preview_only' } };
+      await call().expect(502);
+      reply = { status: 200, body: TEST_PERSON };
+      signInWithGoogle.mockRejectedValueOnce(new Error('db: duplicate key ann@acme.com'));
+      await call().expect(502);
+      await call({ 'X-Fdev-Preview-Test': WRONG_SAME_LENGTH }).expect(404);
+      const logged = JSON.stringify(spies.flatMap((spy) => spy.mock.calls));
+      expect(logged).toContain('preview_only'); // positive control: the broker's code is logged
+      for (const secret of [
+        TOKEN,
+        WRONG_SAME_LENGTH,
+        'app-secret-value',
+        TEST_PERSON.email,
+        'ann@acme.com',
+      ]) {
+        expect(logged).not.toContain(secret);
+      }
+    } finally {
+      spies.forEach((spy) => spy.mockRestore());
+    }
+  });
+
+  it('the app secret and the token appear in no URL and no response', async () => {
+    const ok = await call().expect(200);
+    reply = { status: 403, body: { error: 'preview_only' } };
+    const refused = await call().expect(502);
+    for (const res of [ok, refused]) {
+      const everything = JSON.stringify([res.headers, res.text, res.body]);
+      expect(everything).not.toContain('app-secret-value');
+      expect(everything).not.toContain(TOKEN);
+    }
+    for (const c of tokenCalls) {
+      expect(c.url).not.toContain('app-secret-value');
+      expect(c.url).not.toContain(TOKEN);
+      expect(Object.values(c.body)).not.toContain(TOKEN); // the broker never sees the token
+    }
+  });
+
+  describe('on an invite-only app (D20, lead-b-D-0005)', () => {
+    const STRANGER = { sub: 'stranger-sub', email: 'stranger@example.com', email_verified: true };
+
+    beforeEach(async () => {
+      // the REAL user step, not the mock: this is what decides who gets in
+      const actual = await vi.importActual<typeof import('../../services/auth/googleLink')>(
+        '../../services/auth/googleLink',
+      );
+      signInWithGoogle.mockImplementation(actual.signInWithGoogle);
+      await repo.setSetting('signInAccess', 'invite_only');
+    });
+
+    it('the test person gets in: 200, a staff user, and a passwordless row', async () => {
+      const res = await call().expect(200);
+      expect(res.body.user).toMatchObject({ email: TEST_PERSON.email, role: 'staff' });
+      expect(sessionCookieOf(res)).toMatch(/^session=/);
+      expect(await repo.findUserByEmail(TEST_PERSON.email)).toMatchObject({
+        role: 'staff',
+        passwordHash: null,
+      });
+    });
+
+    it('a second call reuses the row: 200 again, the same user, no 409', async () => {
+      const first = await call().expect(200);
+      const second = await call().expect(200);
+      expect(second.body.user.id).toBe(first.body.user.id);
+      expect((await repo.findUserByEmail(TEST_PERSON.email))?.id).toBe(first.body.user.id);
+    });
+
+    it('also works on an app that is open to anyone', async () => {
+      await repo.setSetting('signInAccess', 'anyone');
+      const res = await call().expect(200);
+      expect(res.body.user.email).toBe(TEST_PERSON.email);
+    });
+
+    it('only the test person: a stranger signing in with Google is still refused, and gets no row', async () => {
+      await call().expect(200);
+      reply = { status: 200, body: STRANGER };
+      const { cookie, state } = await start();
+      const res = await callback(cookie, { code: 'c', state }).expect(302);
+      expect(res.headers.location).toBe('/login?google_error=invite_required');
+      expect(sessionCookieOf(res)).toBeUndefined();
+      expect(await repo.findUserByEmail(STRANGER.email)).toBeNull();
+    });
+
+    it('only the test person: password registration of anyone else is still refused', async () => {
+      await call().expect(200);
+      const res = await request(app)
+        .post('/api/auth/register')
+        .send({ email: 'stranger@example.com', password: 'correct-horse-1' })
+        .expect(403);
+      expect(res.body.error.code).toBe('INVITE_REQUIRED');
+      expect(await repo.findUserByEmail('stranger@example.com')).toBeNull();
+    });
+
+    it('a database failure adding the row is a 502 sign_in_failed, no session, and the email is not logged', async () => {
+      vi.spyOn(repo, 'createUser').mockRejectedValue(new Error(`db down for ${TEST_PERSON.email}`));
+      const spies = (['info', 'warn', 'error'] as const).map((level) => vi.spyOn(logger, level));
+      try {
+        const res = await call().expect(502);
+        expect(res.body.error.code).toBe('sign_in_failed');
+        expect(sessionCookieOf(res)).toBeUndefined();
+        const logged = JSON.stringify(spies.flatMap((spy) => spy.mock.calls));
+        expect(logged).toContain('Error'); // positive control: the error NAME is logged
+        expect(logged).not.toContain(TEST_PERSON.email);
+        expect(logged).not.toContain('db down');
+      } finally {
+        spies.forEach((spy) => spy.mockRestore());
+      }
+    });
   });
 });

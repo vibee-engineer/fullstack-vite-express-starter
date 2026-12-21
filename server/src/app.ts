@@ -7,6 +7,7 @@ import { GOOGLE_AUTH_BASE_PATH } from '@shared/googleSignIn';
 
 import { logger } from './logger';
 import { corsMiddleware } from './middleware/cors';
+import { REQUEST_LOG_REDACT } from './middleware/log-redact';
 import { helmetMiddleware } from './middleware/helmet';
 import { errorMiddleware } from './middleware/error';
 import { apiRouter } from './routes';
@@ -44,7 +45,7 @@ export function createApp(opts: { prisma?: unknown; mongoose?: unknown } = {}) {
     pinoHttp({
       logger,
       // set-cookie carries the live session token on register, login and reset-password.
-      redact: ['req.headers.authorization', 'req.headers.cookie', 'res.headers["set-cookie"]'],
+      redact: REQUEST_LOG_REDACT,
     }),
   );
   app.use(helmetMiddleware);
