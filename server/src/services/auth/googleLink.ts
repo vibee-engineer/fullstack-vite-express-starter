@@ -78,7 +78,7 @@ async function linkByEmail(sub: string, email: string, name: string | null): Pro
   const repo = getAuthRepository();
   let user = await repo.findUserByEmail(email);
   if (!user) {
-    // Invite-only (D15): no row, no account. The builder's own addresses always get in.
+    // Invite-only (D15): no row, no account. The builder's own addresses get in (proven by Google).
     if (!(await mayCreateAccount(email, { proven: true })))
       throw new GoogleSignInError('invite_required');
     try {
