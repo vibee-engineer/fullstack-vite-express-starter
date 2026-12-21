@@ -41,3 +41,15 @@ export function googleSignInErrorCode(raw: string | null | undefined): GoogleSig
 export function googleSignInFailurePath(code: GoogleSignInErrorCode): string {
   return `${SIGN_IN_PATH}?${GOOGLE_ERROR_PARAM}=${code}`;
 }
+
+/**
+ * A Google sign-in failure that carries the code the sign-in page shows.
+ * Thrown by the HTTP flow and by `googleLink.signInWithGoogle` (for example the
+ * invite-only rule); the callback route turns it into `googleSignInFailurePath`.
+ */
+export class GoogleSignInError extends Error {
+  constructor(public readonly code: GoogleSignInErrorCode) {
+    super(code);
+    this.name = 'GoogleSignInError';
+  }
+}

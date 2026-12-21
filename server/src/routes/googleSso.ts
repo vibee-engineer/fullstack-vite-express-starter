@@ -13,6 +13,7 @@ import { Router, type Response } from 'express';
 
 import {
   GOOGLE_AUTH_BASE_PATH,
+  GoogleSignInError,
   googleSignInFailurePath,
   type GoogleSignInErrorCode,
 } from '@shared/googleSignIn';
@@ -25,7 +26,6 @@ import {
   finishGoogleSignIn,
   GOOGLE_FLOW_COOKIE,
   GOOGLE_FLOW_TTL_MS,
-  GoogleSignInError,
 } from '../services/auth/googleSso';
 
 export const googleSsoRouter = Router();

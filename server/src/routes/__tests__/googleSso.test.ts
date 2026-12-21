@@ -14,7 +14,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { createApp } from '../../app';
 import { env } from '../../env';
-import { GoogleSignInError } from '../../services/auth/googleSso';
+import { GoogleSignInError } from '@shared/googleSignIn';
 
 const signInWithGoogle = vi.hoisted(() => vi.fn());
 vi.mock('../../services/auth/googleLink', () => ({ signInWithGoogle }));

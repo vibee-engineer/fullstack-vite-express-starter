@@ -16,8 +16,8 @@ import { z } from 'zod';
 
 import {
   GOOGLE_CALLBACK_PATH,
+  GoogleSignInError,
   googleSignInErrorCode,
-  type GoogleSignInErrorCode,
 } from '@shared/googleSignIn';
 
 import { env } from '../../env';
@@ -31,14 +31,6 @@ export const GOOGLE_FLOW_COOKIE = 'fdev_google_flow';
 /** The broker keeps a pending flow 10 minutes; so does the cookie. */
 export const GOOGLE_FLOW_TTL_MS = 10 * 60 * 1000;
 const BROKER_TIMEOUT_MS = 10_000;
-
-/** A failure with a code the sign-in page can show (see shared/googleSignIn.ts). */
-export class GoogleSignInError extends Error {
-  constructor(public readonly code: GoogleSignInErrorCode) {
-    super(code);
-    this.name = 'GoogleSignInError';
-  }
-}
 
 /** What the broker's POST /token answers with on 200. `sub` is per app, stable, opaque. */
 const IdentitySchema = z.object({
@@ -157,7 +149,11 @@ export async function finishGoogleSignIn(
     return await signInWithGoogle(identity);
   } catch (err) {
     if (err instanceof GoogleSignInError) throw err;
-    logger.error({ err }, 'Google sign-in: linking the identity to a user failed');
+    // The name only: a database error's message can echo the person's email, and we never log emails.
+    logger.error(
+      { err: (err as Error).name },
+      'Google sign-in: linking the identity to a user failed',
+    );
     throw new GoogleSignInError('sign_in_failed');
   }
 }
