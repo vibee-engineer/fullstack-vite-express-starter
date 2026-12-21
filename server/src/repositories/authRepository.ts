@@ -368,7 +368,13 @@ export function createMongooseAuthRepository(): AuthRepository {
   const sessions = async () => (await import('../../mongoose/models/Session')).Session;
   const authTokens = async () => (await import('../../mongoose/models/AuthToken')).AuthToken;
   const identities = async () => (await import('../../mongoose/models/AuthIdentity')).AuthIdentity;
-  const settings = async () => (await import('../../mongoose/models/AppSetting')).AppSetting;
+  const settings = async () => {
+    const { AppSetting } = await import('../../mongoose/models/AppSetting');
+    // Wait for the unique `key` index: on a brand-new database the first concurrent
+    // upserts would otherwise race its build and could store two rows for one key.
+    await AppSetting.init();
+    return AppSetting;
+  };
 
   const toUser = (doc: {
     _id: unknown;
