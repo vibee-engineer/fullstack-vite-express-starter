@@ -59,6 +59,7 @@ describe('GoogleSignIn', () => {
   it.each([
     ['sign_in_disabled', /sign-in is turned off/i],
     ['domain_not_allowed', /not allowed to sign in here/i],
+    ['invite_required', /ask the owner for an invite/i],
     ['sign_in_failed', /did not work\. try again/i],
     ['anything_else', /did not work\. try again/i],
   ])('shows the message for ?google_error=%s', async (code, message) => {

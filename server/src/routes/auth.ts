@@ -10,14 +10,23 @@
  */
 
 import { Router } from 'express';
+import { GOOGLE_SIGN_IN_ERRORS } from '@shared/googleSignIn';
 import {
   EmailOnlySchema,
+  SetSignInAccessSchema,
   LoginSchema,
   RegisterSchema,
   ResetPasswordSchema,
   VerifyEmailSchema,
 } from '@shared/schemas/auth';
-import type { EmailOnly, Login, Register, ResetPassword, VerifyEmail } from '@shared/types';
+import type {
+  EmailOnly,
+  Login,
+  Register,
+  ResetPassword,
+  SetSignInAccess,
+  VerifyEmail,
+} from '@shared/types';
 
 import { googleSignInEnabled } from '../env';
 import { asyncHandler } from '../middleware/async-handler';
@@ -25,22 +34,38 @@ import {
   authRequired,
   clearSessionCookie,
   readSessionCookie,
+  requireRole,
   setSessionCookie,
 } from '../middleware/auth';
 import { authLimiter, emailSendLimiter } from '../middleware/rate-limit';
 import { validate } from '../middleware/validate';
 import { EmailNotVerifiedError, EmailTakenError, login, logout, register } from '../services/auth';
+import {
+  createInvite,
+  mayCreateAccount,
+  setSignInAccess,
+  signInAccess,
+} from '../services/auth/access';
 import { sendVerification, verifyEmailToken } from '../services/auth/emailVerification';
 import { requestPasswordReset, resetPassword } from '../services/auth/passwordReset';
 
 export const authRouter = Router();
 
-/** POST /api/auth/register → 201 { user } + session cookie */
+/** POST /api/auth/register → 201 { user } + session cookie | 403 INVITE_REQUIRED (invite-only, Google on) */
 authRouter.post(
   '/register',
   authLimiter,
   validate(RegisterSchema),
   asyncHandler(async (req, res, next) => {
+    // Invite-only (D15): a password form must not be a way around it. Invited people
+    // sign in with Google, or set a first password by reset email.
+    if (!(await mayCreateAccount((req.body as Register).email))) {
+      return next({
+        status: 403,
+        message: GOOGLE_SIGN_IN_ERRORS.invite_required,
+        code: 'INVITE_REQUIRED',
+      });
+    }
     try {
       const result = await register(req.body as Register);
       if (result.verificationRequired) {
@@ -189,5 +214,59 @@ authRouter.post(
   asyncHandler(async (req, res) => {
     await sendVerification((req.body as EmailOnly).email);
     res.status(202).json({ ok: true });
+  }),
+);
+
+/**
+ * Owner-only: who may sign in with Google, and invites (D15, MD-0006). The
+ * owner's admin page calls these. `authRequired` first, so an anonymous caller
+ * gets 401 whatever the role; `requireRole('owner')` then 403s staff.
+ */
+
+/** GET /api/auth/access → 200 { access: 'anyone' | 'invite' } */
+authRouter.get(
+  '/access',
+  authRequired,
+  requireRole('owner'),
+  asyncHandler(async (_req, res) => {
+    res.json({ access: await signInAccess() });
+  }),
+);
+
+/** PUT /api/auth/access { access } → 200 { access } | 400 */
+authRouter.put(
+  '/access',
+  authRequired,
+  requireRole('owner'),
+  validate(SetSignInAccessSchema),
+  asyncHandler(async (req, res) => {
+    res.json({ access: await setSignInAccess((req.body as SetSignInAccess).access) });
+  }),
+);
+
+/**
+ * POST /api/auth/invites { email } → 201 { invite: { email } } | 409 EMAIL_TAKEN.
+ * An invite is a staff user row with no password: that address can then sign in
+ * with Google while the app is invite-only.
+ */
+authRouter.post(
+  '/invites',
+  authRequired,
+  requireRole('owner'),
+  validate(EmailOnlySchema),
+  asyncHandler(async (req, res, next) => {
+    try {
+      const invite = await createInvite((req.body as EmailOnly).email);
+      res.status(201).json({ invite: { email: invite.email } });
+    } catch (err) {
+      if (err instanceof EmailTakenError) {
+        return next({
+          status: 409,
+          message: 'That address already has an account or an invite.',
+          code: 'EMAIL_TAKEN',
+        });
+      }
+      throw err;
+    }
   }),
 );

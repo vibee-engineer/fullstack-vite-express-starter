@@ -20,6 +20,7 @@ import {
   getAuthRepository,
   type StoredUser,
 } from '../../repositories/authRepository';
+import { mayCreateAccount } from './access';
 import {
   grantOwnerIfProven,
   issueSession,
@@ -77,6 +78,8 @@ async function linkByEmail(sub: string, email: string, name: string | null): Pro
   const repo = getAuthRepository();
   let user = await repo.findUserByEmail(email);
   if (!user) {
+    // Invite-only (D15): no row, no account. The builder's own addresses always get in.
+    if (!(await mayCreateAccount(email))) throw new GoogleSignInError('invite_required');
     try {
       user = await repo.createUser({
         email,

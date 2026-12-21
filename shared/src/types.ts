@@ -16,6 +16,8 @@ import type {
   EmailOnlySchema,
   ResetPasswordSchema,
   VerifyEmailSchema,
+  SignInAccessSchema,
+  SetSignInAccessSchema,
 } from './schemas/auth';
 import type { FileMetaSchema, FileListSchema } from './schemas/file';
 import type {
@@ -42,6 +44,8 @@ export type UserRole = z.infer<typeof UserRoleSchema>;
 export type Register = z.infer<typeof RegisterSchema>;
 export type Login = z.infer<typeof LoginSchema>;
 export type EmailOnly = z.infer<typeof EmailOnlySchema>;
+export type SignInAccess = z.infer<typeof SignInAccessSchema>;
+export type SetSignInAccess = z.infer<typeof SetSignInAccessSchema>;
 export type ResetPassword = z.infer<typeof ResetPasswordSchema>;
 export type VerifyEmail = z.infer<typeof VerifyEmailSchema>;
 

@@ -19,6 +19,7 @@ import {
   type AuthRepository,
 } from '../../../repositories/authRepository';
 import { GoogleSignInError } from '@shared/googleSignIn';
+import { createInvite, setSignInAccess } from '../access';
 import { signInWithGoogle, type GoogleIdentity } from '../googleLink';
 import { verifyEmailToken } from '../emailVerification';
 import { isOwnerEmail, login, register, verifySession } from '../index';
@@ -257,5 +258,77 @@ describe('the builder is owner (D9)', () => {
   it('any one FDEV_AUTH_* value missing counts as Google sign-in off', async () => {
     env.FDEV_AUTH_APP_SECRET = '';
     expect(isOwnerEmail(BUILDER)).toBe(false);
+  });
+});
+
+describe('invite-only (D15, MD-0006)', () => {
+  beforeEach(async () => {
+    await setSignInAccess('invite');
+  });
+
+  it('an address with no row is refused, and nothing is created or linked', async () => {
+    const id = identity('stranger@example.com');
+    const err = await signInWithGoogle(id).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GoogleSignInError);
+    expect((err as GoogleSignInError).code).toBe('invite_required');
+    expect((err as Error).message).toBe('invite_required'); // never carries the email
+    expect(await repo.findUserByEmail('stranger@example.com')).toBeNull();
+    expect(await repo.findUserByIdentity('google', id.sub)).toBeNull();
+  });
+
+  it('an invite (a passwordless row) signs in: same user, linked, verified, staff', async () => {
+    const invite = await createInvite('Invited@Example.com ');
+    expect(invite.passwordHash).toBeNull();
+    const id = identity('invited@example.com');
+    const result = await signInWithGoogle(id);
+    expect(result.user.id).toBe(invite.id);
+    expect(result.user.role).toBe('staff');
+    expect((await repo.findUserByIdentity('google', id.sub))?.id).toBe(invite.id);
+    expect((await repo.findUserById(invite.id))?.emailVerifiedAt).not.toBeNull();
+    expect(await verifySession(result.token)).not.toBeNull();
+    // and the next sign-in goes through the link
+    expect((await signInWithGoogle(id)).user.id).toBe(invite.id);
+  });
+
+  it('an invite matches whatever case Google sends the address in', async () => {
+    const invite = await createInvite('pat@example.com');
+    const result = await signInWithGoogle(identity('PAT@Example.COM'));
+    expect(result.user.id).toBe(invite.id);
+  });
+
+  it('an existing email + password account still signs in (it has a row)', async () => {
+    const existing = await passwordUser('member@example.com', true);
+    const result = await signInWithGoogle(identity('member@example.com'));
+    expect(result.user.id).toBe(existing.id);
+  });
+
+  it('a member who signed in before the switch still signs in after it', async () => {
+    await setSignInAccess('anyone');
+    const id = identity('early@example.com');
+    const first = await signInWithGoogle(id);
+    await setSignInAccess('invite');
+    expect((await signInWithGoogle(id)).user.id).toBe(first.user.id);
+  });
+
+  it("the builder's own addresses always get in, as owner, with no row", async () => {
+    const one = await signInWithGoogle(identity(BUILDER));
+    expect(one.user.role).toBe('owner');
+    const two = await signInWithGoogle(identity(BUILDER_GOOGLE.toUpperCase()));
+    expect(two.user.role).toBe('owner');
+  });
+
+  it('switching back to anyone lets a stranger in again', async () => {
+    await setSignInAccess('anyone');
+    const result = await signInWithGoogle(identity('stranger@example.com'));
+    expect(result.user.role).toBe('staff');
+  });
+
+  it('an invite does not weaken D16: an unproven row still loses its sessions', async () => {
+    const invite = await createInvite('pat@example.com');
+    await repo.setPasswordHash(invite.id, await hashPassword('password123'));
+    const session = await login({ email: 'pat@example.com', password: 'password123' });
+    await signInWithGoogle(identity('pat@example.com'));
+    expect(await verifySession(session!.token)).toBeNull();
+    expect((await repo.findUserById(invite.id))?.passwordHash).toBeNull();
   });
 });
