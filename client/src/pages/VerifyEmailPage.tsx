@@ -50,6 +50,7 @@ export function VerifyEmailPage() {
         <meta name="referrer" content="no-referrer" />
       </Helmet>
       <AuthLayout
+        google={false}
         title={
           phase === 'done'
             ? 'Your email is confirmed'

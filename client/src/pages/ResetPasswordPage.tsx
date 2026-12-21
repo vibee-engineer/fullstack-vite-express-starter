@@ -58,6 +58,7 @@ export function ResetPasswordPage() {
         <meta name="referrer" content="no-referrer" />
       </Helmet>
       <AuthLayout
+        google={false}
         title={dead ? 'This link has expired' : 'Choose a new password'}
         subtitle={
           dead

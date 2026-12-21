@@ -206,7 +206,9 @@ describe('Theme', () => {
     for (const code of inline) new Function(code!)();
     render(
       <MemoryRouter>
-        <AuthLayout title="Sign in">form</AuthLayout>
+        <AuthLayout title="Sign in" google={false}>
+          form
+        </AuthLayout>
       </MemoryRouter>,
     );
     expect(document.documentElement.classList.contains('dark')).toBe(true);

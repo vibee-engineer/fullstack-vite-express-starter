@@ -13,6 +13,8 @@
  * own: the result is the same `SessionResult` login and register return.
  */
 
+import { GoogleSignInError } from '@shared/googleSignIn';
+
 import {
   EmailTakenError,
   getAuthRepository,
@@ -37,14 +39,6 @@ export interface GoogleIdentity {
   picture?: string | null;
 }
 
-/** Why a broker identity cannot sign in. `code` is safe to show or log; it never carries the email. */
-export class GoogleSignInError extends Error {
-  constructor(public readonly code: 'email_not_verified' | 'identity_invalid') {
-    super(`GOOGLE_SIGN_IN_${code.toUpperCase()}`);
-    this.name = 'GoogleSignInError';
-  }
-}
-
 const PROVIDER = 'google' as const;
 
 /**
@@ -65,10 +59,10 @@ const PROVIDER = 'google' as const;
 export async function signInWithGoogle(identity: GoogleIdentity): Promise<SessionResult> {
   const sub = typeof identity.sub === 'string' ? identity.sub.trim() : '';
   const email = typeof identity.email === 'string' ? normalizeEmail(identity.email) : '';
-  if (!sub || !email) throw new GoogleSignInError('identity_invalid');
+  if (!sub || !email) throw new GoogleSignInError('sign_in_failed');
   // The broker refuses unverified addresses already. Linking by email on an
   // unproven address would hand over the account, so check again here.
-  if (identity.email_verified !== true) throw new GoogleSignInError('email_not_verified');
+  if (identity.email_verified !== true) throw new GoogleSignInError('sign_in_failed');
 
   const repo = getAuthRepository();
   let user = await repo.findUserByIdentity(PROVIDER, sub);
@@ -113,6 +107,6 @@ async function linkByEmail(sub: string, email: string, name: string | null): Pro
   if (linkedUserId === user.id) return user;
   // Lost a race with a concurrent first sign-in for the same identity: use its user.
   const winner = await repo.findUserById(linkedUserId);
-  if (!winner) throw new GoogleSignInError('identity_invalid');
+  if (!winner) throw new GoogleSignInError('sign_in_failed');
   return winner;
 }

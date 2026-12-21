@@ -3,11 +3,14 @@ import { createRequire } from 'node:module';
 import express from 'express';
 import pinoHttp from 'pino-http';
 
+import { GOOGLE_AUTH_BASE_PATH } from '@shared/googleSignIn';
+
 import { logger } from './logger';
 import { corsMiddleware } from './middleware/cors';
 import { helmetMiddleware } from './middleware/helmet';
 import { errorMiddleware } from './middleware/error';
 import { apiRouter } from './routes';
+import { googleSsoRouter } from './routes/googleSso';
 
 /**
  * createApp — factory. Kept factory-shaped (not top-level exports) so
@@ -49,6 +52,8 @@ export function createApp(opts: { prisma?: unknown; mongoose?: unknown } = {}) {
   app.use(express.json({ limit: '1mb' }));
 
   app.use('/api', apiRouter);
+  // Browser-facing Google sign-in steps (the broker's return path is /auth/google/callback).
+  app.use(GOOGLE_AUTH_BASE_PATH, googleSsoRouter);
 
   // 404 for unmatched /api routes.
   app.use('/api', (_req, res) => {

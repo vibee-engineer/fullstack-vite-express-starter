@@ -19,6 +19,7 @@ import {
 } from '@shared/schemas/auth';
 import type { EmailOnly, Login, Register, ResetPassword, VerifyEmail } from '@shared/types';
 
+import { googleSignInEnabled } from '../env';
 import { asyncHandler } from '../middleware/async-handler';
 import {
   authRequired,
@@ -104,6 +105,11 @@ authRouter.post(
     res.status(204).end();
   }),
 );
+
+/** GET /api/auth/providers → 200 { google }. Tells the sign-in page whether to show "Continue with Google". Public. */
+authRouter.get('/providers', (_req, res) => {
+  res.json({ google: googleSignInEnabled() });
+});
 
 /** GET /api/auth/me → 200 { user } | 401. The client's "am I logged in?" probe. */
 authRouter.get(
