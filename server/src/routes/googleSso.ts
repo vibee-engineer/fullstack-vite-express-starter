@@ -102,9 +102,10 @@ googleSsoRouter.get(
  * requests look local. With no token, or a missing or wrong header, it is a plain
  * 404, so a published app (no token) has no such route and a guesser learns nothing.
  *
- * 200 { user } + the session cookie on success (like /api/auth/login); 502 { error: { code } } when the broker
- * refuses (a published app, a wrong secret) or the user step does (`invite_required`
- * on an invite-only app: the test person has no row).
+ * 200 { user } + the session cookie on success (like /api/auth/login); 502
+ * { error: { code, message } } when the broker refuses (403 preview_only once the
+ * app is published, a wrong secret) or is unreachable. On an invite-only app the
+ * test person is first given a row (D20, lead-b-D-0005), so that is not a refusal.
  */
 googleSsoRouter.post(
   '/preview-test',

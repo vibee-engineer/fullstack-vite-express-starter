@@ -22,6 +22,8 @@ import {
 
 import { env } from '../../env';
 import { logger } from '../../logger';
+import { EmailTakenError } from '../../repositories/authRepository';
+import { createInvite } from './access';
 import { signInWithGoogle } from './googleLink';
 import type { SessionResult } from './index';
 
@@ -194,15 +196,38 @@ export async function finishGoogleSignIn(
 }
 
 /**
+ * Make sure the preview test person has a user row, so an invite-only app lets them
+ * in (D20, lead-b-D-0005). This is the ONLY place that invites on someone's behalf:
+ * mayCreateAccount and every other path are unchanged, so a real stranger is still
+ * refused. A row that is already there (EmailTakenError) is fine.
+ */
+async function ensureTestPersonRow(email: string): Promise<void> {
+  try {
+    await createInvite(email);
+  } catch (err) {
+    if (err instanceof EmailTakenError) return;
+    // The name only: a database error's message can echo the email, and we never log emails.
+    logger.error(
+      { err: (err as Error).name },
+      'Google sign-in: could not add the preview test person',
+    );
+    throw new GoogleSignInError('sign_in_failed');
+  }
+}
+
+/**
  * Preview only (MD-0023, MD-0024): ask the broker for its fake test person and sign
  * them in, so the agent can check a Google-only app without a Google click. The
- * broker refuses it (403 preview_only) once the app is published. The caller
+ * broker refuses it (403 preview_only) once the app is published. On an
+ * invite-only app the person is first given a row (ensureTestPersonRow). The caller
  * (routes/googleSso.ts) decides WHO may ask; this only does it.
  */
-export function signInAsPreviewTest(): Promise<SessionResult> {
-  return brokerIdentity(
+export async function signInAsPreviewTest(): Promise<SessionResult> {
+  const identity = await brokerIdentity(
     '/api/app-auth/preview-test-sign-in',
     appCredentials(),
     'the preview test sign-in',
-  ).then(startSession);
+  );
+  await ensureTestPersonRow(identity.email);
+  return startSession(identity);
 }
