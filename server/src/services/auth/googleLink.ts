@@ -4,15 +4,27 @@
  *
  * The one owner of: the (provider, sub) → User link, linking a Google sign-in
  * to an existing email + password account (Founding Dev design D16), and
- * owner seeding from FDEV_OWNER_EMAIL / FDEV_OWNER_GOOGLE_EMAIL (D9).
- * googleSso.ts (the HTTP flow) calls `signInWithGoogle` after a successful
- * POST /token and must not repeat any of this.
+ * making the builder the owner when they sign in with Google (D9, through
+ * `isOwnerEmail` / `roleForNewUser` in ./index). googleSso.ts (the HTTP flow)
+ * calls `signInWithGoogle` after a successful POST /token and must not repeat
+ * any of this.
  *
- * INTERFACE STUB: the body lands in M-001 T-004.2. The types and signature
- * are fixed so T-004.1 can build against them; tests there mock this module.
+ * Founding Dev only vouches for who the person is. Sessions stay this app's
+ * own: the result is the same `SessionResult` login and register return.
  */
 
-import type { SessionResult } from './index';
+import {
+  EmailTakenError,
+  getAuthRepository,
+  type StoredUser,
+} from '../../repositories/authRepository';
+import {
+  issueSession,
+  isOwnerEmail,
+  normalizeEmail,
+  roleForNewUser,
+  type SessionResult,
+} from './index';
 
 /** What the broker's POST /api/app-auth/token returns on 200 (MD-0002). */
 export interface GoogleIdentity {
@@ -24,12 +36,86 @@ export interface GoogleIdentity {
   picture?: string | null;
 }
 
+/** Why a broker identity cannot sign in. `code` is safe to show or log; it never carries the email. */
+export class GoogleSignInError extends Error {
+  constructor(public readonly code: 'email_not_verified' | 'identity_invalid') {
+    super(`GOOGLE_SIGN_IN_${code.toUpperCase()}`);
+    this.name = 'GoogleSignInError';
+  }
+}
+
+const PROVIDER = 'google' as const;
+
 /**
- * Find or create the user for this identity and start a session.
- * Resolves the same `SessionResult` as login/register, so the caller sets
- * the cookie with the existing `setSessionCookie`.
+ * Find or create the user for this identity and start a session. The caller
+ * sets the cookie with the existing `setSessionCookie`.
+ *
+ * 1. Already linked (provider, sub): that user, whatever their email is now.
+ * 2. Not linked, an account has the same email: link it (D16). If that
+ *    account's email was never proven, someone else may have registered with
+ *    this person's address, so end all its sessions and remove its password
+ *    first; the real owner can set one again by reset email. Either way Google
+ *    has now proven the address, so it is marked verified.
+ * 3. No account: create one with no password and the role `roleForNewUser`
+ *    gives (owner only for the builder's addresses).
+ * Finally, an account whose email Founding Dev names as owner becomes owner.
  */
 export async function signInWithGoogle(identity: GoogleIdentity): Promise<SessionResult> {
-  void identity;
-  throw new Error('signInWithGoogle: not implemented yet (M-001 T-004.2)');
+  const sub = typeof identity.sub === 'string' ? identity.sub.trim() : '';
+  const email = typeof identity.email === 'string' ? normalizeEmail(identity.email) : '';
+  if (!sub || !email) throw new GoogleSignInError('identity_invalid');
+  // The broker refuses unverified addresses already. Linking by email on an
+  // unproven address would hand over the account, so check again here.
+  if (identity.email_verified !== true) throw new GoogleSignInError('email_not_verified');
+
+  const repo = getAuthRepository();
+  let user = await repo.findUserByIdentity(PROVIDER, sub);
+  if (!user) user = await linkByEmail(sub, email, identity.name ?? null);
+
+  if (isOwnerEmail(user.email) && user.role !== 'owner') {
+    await repo.setRole(user.id, 'owner');
+    user = { ...user, role: 'owner' };
+  }
+  return issueSession(user);
+}
+
+/** Steps 2 and 3: link to the account with this email, or create one, then store the link. */
+async function linkByEmail(sub: string, email: string, name: string | null): Promise<StoredUser> {
+  const repo = getAuthRepository();
+  let user = await repo.findUserByEmail(email);
+  if (!user) {
+    try {
+      user = await repo.createUser({
+        email,
+        name: name?.trim() || null,
+        passwordHash: null,
+        role: await roleForNewUser(email),
+      });
+    } catch (err) {
+      // A concurrent sign-in or register created it first: link to that one.
+      if (!(err instanceof EmailTakenError)) throw err;
+      user = await repo.findUserByEmail(email);
+      if (!user) throw err;
+    }
+  }
+
+  if (!user.emailVerifiedAt) {
+    // D16, unverified: whoever holds a session or the password may not be this person.
+    await repo.deleteSessionsForUser(user.id);
+    if (user.passwordHash) await repo.setPasswordHash(user.id, null);
+    const now = new Date();
+    await repo.markEmailVerified(user.id, now);
+    user = { ...user, passwordHash: null, emailVerifiedAt: now };
+  }
+
+  const linkedUserId = await repo.linkIdentity({
+    provider: PROVIDER,
+    subject: sub,
+    userId: user.id,
+  });
+  if (linkedUserId === user.id) return user;
+  // Lost a race with a concurrent first sign-in for the same identity: use its user.
+  const winner = await repo.findUserById(linkedUserId);
+  if (!winner) throw new GoogleSignInError('identity_invalid');
+  return winner;
 }

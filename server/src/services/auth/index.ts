@@ -10,8 +10,8 @@
  * it just carries an httpOnly cookie it cannot read.
  */
 
-import type { AuthUser, Login, Register } from '@shared/types';
-import { requireVerifiedEmail } from '../../env';
+import type { AuthUser, Login, Register, UserRole } from '@shared/types';
+import { env, googleSignInEnabled, requireVerifiedEmail } from '../../env';
 import {
   EmailTakenError,
   getAuthRepository,
@@ -46,6 +46,40 @@ export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
+/**
+ * The builder's addresses, normalized: Founding Dev names them as this app's
+ * owner (FDEV_OWNER_EMAIL, plus FDEV_OWNER_GOOGLE_EMAIL when it differs).
+ * Empty while "Continue with Google" is off.
+ */
+export function ownerEmails(): Set<string> {
+  if (!googleSignInEnabled()) return new Set();
+  return new Set(
+    [env.FDEV_OWNER_EMAIL, env.FDEV_OWNER_GOOGLE_EMAIL]
+      .map((e) => normalizeEmail(e ?? ''))
+      .filter(Boolean),
+  );
+}
+
+/** True when Founding Dev named this address as the app's owner. */
+export function isOwnerEmail(email: string): boolean {
+  return ownerEmails().has(normalizeEmail(email));
+}
+
+/**
+ * The role a new account gets. THE one owner rule.
+ *
+ * With "Continue with Google" on, only the addresses Founding Dev named are
+ * `owner`, however they sign up; everyone else is `staff`, even if they come
+ * first, so a stranger can never claim the app before the builder signs in.
+ * With it off, the first account that can sign in owns the app and every later
+ * one is staff (previously everyone got 'owner', so requireRole('owner')
+ * guarded nothing).
+ */
+export async function roleForNewUser(email: string): Promise<UserRole> {
+  if (googleSignInEnabled()) return isOwnerEmail(email) ? 'owner' : 'staff';
+  return (await repo().countLoginUsers()) === 0 ? 'owner' : 'staff';
+}
+
 /** Drop the password hash — the wire type a client is allowed to see. */
 function toAuthUser(user: StoredUser): AuthUser {
   return { id: user.id, email: user.email, name: user.name, role: user.role };
@@ -66,10 +100,9 @@ export async function issueSession(user: StoredUser): Promise<SessionResult> {
 /**
  * Register a new account and start a session.
  *
- * The FIRST user of an app is the `owner`; every later self-registration is
- * `staff`. (An app that wants invite-only staff simply doesn't expose the
- * register route — the columns stay unused.) Throws `EmailTakenError` on a
- * duplicate email.
+ * The role comes from `roleForNewUser`: normally the FIRST user of an app is
+ * the `owner` and every later self-registration is `staff`. Throws
+ * `EmailTakenError` on a duplicate email.
  */
 export async function register(input: Register): Promise<SessionResult> {
   const email = normalizeEmail(input.email);
@@ -80,9 +113,7 @@ export async function register(input: Register): Promise<SessionResult> {
   // Race-safe: two concurrent registers for the same email both pass the check
   // above, but the unique constraint makes exactly one createUser win; the
   // loser surfaces as EmailTakenError from the repository.
-  // First account that can sign in owns the app; every later self-sign-up is
-  // staff (previously everyone got 'owner', so requireRole('owner') guarded nothing).
-  const role = (await repo().countLoginUsers()) === 0 ? 'owner' : 'staff';
+  const role = await roleForNewUser(email);
   const user = await repo().createUser({
     email,
     name: input.name ?? null,

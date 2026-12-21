@@ -49,8 +49,19 @@ export interface StoredSession {
 export interface NewUser {
   email: string;
   name: string | null;
-  passwordHash: string;
+  /** null = no password: a Google-only account, or an invite not yet accepted. */
+  passwordHash: string | null;
   role: UserRole;
+}
+
+/** An outside sign-in provider. Today only Google (through Founding Dev's broker). */
+export type IdentityProvider = 'google';
+
+/** A link from an outside identity to a user. `subject` is the provider's stable id for the person. */
+export interface StoredIdentity {
+  provider: IdentityProvider;
+  subject: string;
+  userId: string;
 }
 
 export interface AuthRepository {
@@ -73,7 +84,17 @@ export interface AuthRepository {
   deleteSession(token: string): Promise<boolean>;
   /** Revoke EVERY session of a user (a password reset signs the account out everywhere). Returns how many. */
   deleteSessionsForUser(userId: string): Promise<number>;
-  setPasswordHash(userId: string, passwordHash: string): Promise<void>;
+  /** `null` removes the password (the account can then sign in only another way, or set one by reset). */
+  setPasswordHash(userId: string, passwordHash: string | null): Promise<void>;
+  setRole(userId: string, role: UserRole): Promise<void>;
+  /** The user an outside identity is linked to, or `null` when it is not linked yet. */
+  findUserByIdentity(provider: IdentityProvider, subject: string): Promise<StoredUser | null>;
+  /**
+   * Link an identity to a user. Idempotent, and race-safe: `(provider, subject)` is unique,
+   * so when two first sign-ins race, exactly one link is stored. Resolves the id of the user
+   * the identity is linked to afterwards, which is the earlier winner's on a lost race.
+   */
+  linkIdentity(identity: StoredIdentity): Promise<string>;
   /** Stamp `emailVerifiedAt` unless it is already set. */
   markEmailVerified(userId: string, at: Date): Promise<void>;
   createAuthToken(token: StoredAuthToken): Promise<void>;
@@ -233,6 +254,35 @@ export function createPrismaAuthRepository(): AuthRepository {
       await prisma.user.update({ where: { id: userId }, data: { passwordHash } });
     },
 
+    async setRole(userId, role) {
+      const prisma = await db();
+      await prisma.user.update({ where: { id: userId }, data: { role } });
+    },
+
+    async findUserByIdentity(provider, subject) {
+      const prisma = await db();
+      const row = await prisma.authIdentity.findUnique({
+        where: { provider_subject: { provider, subject } },
+        include: { user: true },
+      });
+      return row ? toUser(row.user) : null;
+    },
+
+    async linkIdentity({ provider, subject, userId }) {
+      const prisma = await db();
+      try {
+        await prisma.authIdentity.create({ data: { provider, subject, userId } });
+        return userId;
+      } catch (err) {
+        if (!isUniqueViolation(err)) throw err;
+        const row = await prisma.authIdentity.findUnique({
+          where: { provider_subject: { provider, subject } },
+        });
+        if (!row) throw err;
+        return row.userId;
+      }
+    },
+
     async markEmailVerified(userId, at) {
       const prisma = await db();
       await prisma.user.updateMany({
@@ -302,6 +352,7 @@ export function createMongooseAuthRepository(): AuthRepository {
   const users = async () => (await import('../../mongoose/models/User')).User;
   const sessions = async () => (await import('../../mongoose/models/Session')).Session;
   const authTokens = async () => (await import('../../mongoose/models/AuthToken')).AuthToken;
+  const identities = async () => (await import('../../mongoose/models/AuthIdentity')).AuthIdentity;
 
   const toUser = (doc: {
     _id: unknown;
@@ -397,6 +448,33 @@ export function createMongooseAuthRepository(): AuthRepository {
       await User.updateOne({ _id: userId }, { $set: { passwordHash } }).exec();
     },
 
+    async setRole(userId, role) {
+      const User = await users();
+      await User.updateOne({ _id: userId }, { $set: { role } }).exec();
+    },
+
+    async findUserByIdentity(provider, subject) {
+      const AuthIdentity = await identities();
+      const link = await AuthIdentity.findOne({ provider, subject }).exec();
+      if (!link) return null;
+      const User = await users();
+      const doc = await User.findById(link.userId).exec();
+      return doc ? toUser(doc) : null;
+    },
+
+    async linkIdentity({ provider, subject, userId }) {
+      const AuthIdentity = await identities();
+      try {
+        await AuthIdentity.create({ provider, subject, userId });
+        return userId;
+      } catch (err) {
+        if (!isMongoDuplicate(err)) throw err;
+        const link = await AuthIdentity.findOne({ provider, subject }).exec();
+        if (!link) throw err;
+        return String(link.userId);
+      }
+    },
+
     async markEmailVerified(userId, at) {
       const User = await users();
       await User.updateOne(
@@ -464,6 +542,8 @@ export function createMemoryAuthRepository(): AuthRepository {
   const usersById = new Map<string, StoredUser>();
   const usersByEmail = new Map<string, StoredUser>();
   const sessionsByToken = new Map<string, StoredSession>();
+  const identityUser = new Map<string, string>();
+  const identityKey = (provider: string, subject: string) => `${provider}\u0000${subject}`;
   const tokensByHash = new Map<
     string,
     StoredAuthToken & { usedAt: Date | null; createdAt: Date; seq: number }
@@ -532,6 +612,24 @@ export function createMemoryAuthRepository(): AuthRepository {
     async setPasswordHash(userId, passwordHash) {
       const user = usersById.get(userId);
       if (user) user.passwordHash = passwordHash;
+    },
+
+    async setRole(userId, role) {
+      const user = usersById.get(userId);
+      if (user) user.role = role;
+    },
+
+    async findUserByIdentity(provider, subject) {
+      const userId = identityUser.get(identityKey(provider, subject));
+      return userId ? (usersById.get(userId) ?? null) : null;
+    },
+
+    async linkIdentity({ provider, subject, userId }) {
+      const key = identityKey(provider, subject);
+      const existing = identityUser.get(key);
+      if (existing) return existing;
+      identityUser.set(key, userId);
+      return userId;
     },
 
     async markEmailVerified(userId, at) {
