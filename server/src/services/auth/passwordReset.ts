@@ -29,7 +29,7 @@ import { logger } from '../../logger';
 import { getAuthRepository } from '../../repositories/authRepository';
 import { sendEmailBounded } from '../email';
 import { passwordChangedEmail, passwordResetEmail } from '../email/templates';
-import { issueSession, normalizeEmail, type SessionResult } from './index';
+import { issueSession, markAddressVerified, normalizeEmail, type SessionResult } from './index';
 import { publicBaseUrl } from './appUrl';
 import { hashPassword } from './password';
 import { consumeAuthToken, issueAuthToken, TOKEN_TTL_MS } from './tokens';
@@ -75,7 +75,7 @@ export async function resetPassword(input: ResetPassword): Promise<SessionResult
   if (!user) return null;
   const now = new Date();
   await repo.setPasswordHash(user.id, await hashPassword(input.password));
-  await repo.markEmailVerified(user.id, now);
+  await markAddressVerified(user, now);
   await repo.deleteSessionsForUser(user.id);
   await repo.invalidateAuthTokens(user.id, 'password_reset', now);
   const fresh = (await repo.findUserById(user.id)) ?? user;

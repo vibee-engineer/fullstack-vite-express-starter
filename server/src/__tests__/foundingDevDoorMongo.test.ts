@@ -66,7 +66,7 @@ describe('numbers door on the Mongo path', () => {
     // door reads the registered models once and keeps them, so the boot step
     // (connectMongo) must have registered all of them. Only the network connect
     // is stubbed; the registration is the real one.
-    const MODELS = ['User', 'Session', 'AuthToken', 'Task', 'File'];
+    const MODELS = ['User', 'Session', 'AuthToken', 'AuthIdentity', 'Task', 'File'];
     expect(Object.keys(mongoose.connection.models)).toEqual([]);
     vi.spyOn(mongoose, 'connect').mockResolvedValue(mongoose);
     const connection = await connectMongo();
