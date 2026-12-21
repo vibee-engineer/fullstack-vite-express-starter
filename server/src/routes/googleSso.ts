@@ -21,6 +21,7 @@ import {
 import { googleSignInEnabled } from '../env';
 import { asyncHandler } from '../middleware/async-handler';
 import { isHttpsRequest, readCookie, setSessionCookie } from '../middleware/auth';
+import { requestOrigin } from '../services/auth/appUrl';
 import {
   beginGoogleSignIn,
   finishGoogleSignIn,
@@ -31,7 +32,8 @@ import {
 export const googleSsoRouter = Router();
 
 // Lax: both ends are top-level GET navigations, which Lax cookies ride on.
-// Path-scoped so the flow cookie never travels with an ordinary request.
+// Path-scoped so the flow cookie never travels with an ordinary request, and
+// host-only (never a Domain attribute): it must come back on the host it was set on.
 function flowCookieOptions(res: Response) {
   return {
     httpOnly: true,
@@ -54,10 +56,10 @@ googleSsoRouter.use((_req, res, next) => {
   next();
 });
 
-googleSsoRouter.get('/start', (_req, res) => {
+googleSsoRouter.get('/start', (req, res) => {
   let begun;
   try {
-    begun = beginGoogleSignIn();
+    begun = beginGoogleSignIn(requestOrigin(req));
   } catch (err) {
     if (err instanceof GoogleSignInError) return fail(res, err.code);
     throw err;

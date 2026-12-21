@@ -22,7 +22,6 @@ import {
 
 import { env } from '../../env';
 import { logger } from '../../logger';
-import { publicBaseUrl } from './appUrl';
 import { signInWithGoogle } from './googleLink';
 import type { SessionResult } from './index';
 
@@ -43,15 +42,8 @@ const IdentitySchema = z.object({
 
 const b64url = (buf: Buffer) => buf.toString('base64url');
 
-/** `<app origin>/auth/google/callback`, from the configured origin and never the request's Host. */
-function redirectUri(): string {
-  const base = publicBaseUrl();
-  if (!base) {
-    logger.error('Google sign-in: no trusted APP_URL / ALLOWED_ORIGIN to build the callback from');
-    throw new GoogleSignInError('sign_in_failed');
-  }
-  return `${base}${GOOGLE_CALLBACK_PATH}`;
-}
+/** `<origin>/auth/google/callback`: the same URL at the start and at the redeem, or the broker refuses. */
+const redirectUri = (origin: string) => `${origin}${GOOGLE_CALLBACK_PATH}`;
 
 /** The broker's origin, no trailing slash. Only called while `googleSignInEnabled()`. */
 function brokerOrigin(): string {
@@ -59,22 +51,43 @@ function brokerOrigin(): string {
 }
 
 /**
- * Start a sign-in. `flow` goes in a short httpOnly cookie as `state.verifier`;
- * `authorizeUrl` is where the browser is redirected.
+ * Start a sign-in on `origin`, the host the person is on (`requestOrigin`, MD-0011).
+ * `flow` goes in a short httpOnly, host-only cookie as `state.verifier.origin`, so
+ * the callback redeems with the identical `redirect_uri`; `authorizeUrl` is where
+ * the browser is redirected. A null origin (no usable host and no configured one)
+ * is a failure, logged once.
  */
-export function beginGoogleSignIn(): { authorizeUrl: string; flow: string } {
+export function beginGoogleSignIn(origin: string | null): { authorizeUrl: string; flow: string } {
+  if (!origin) {
+    logger.error('Google sign-in: no usable request host and no APP_URL / ALLOWED_ORIGIN');
+    throw new GoogleSignInError('sign_in_failed');
+  }
   const state = b64url(randomBytes(32));
   const verifier = b64url(randomBytes(32));
   const challenge = b64url(createHash('sha256').update(verifier).digest());
   const url = new URL(`${brokerOrigin()}/api/app-auth/google/authorize`);
   url.search = new URLSearchParams({
     app_id: (env.FDEV_AUTH_APP_ID ?? '').trim(),
-    redirect_uri: redirectUri(),
+    redirect_uri: redirectUri(origin),
     state,
     code_challenge: challenge,
     code_challenge_method: 'S256',
   }).toString();
-  return { authorizeUrl: url.toString(), flow: `${state}.${verifier}` };
+  return {
+    authorizeUrl: url.toString(),
+    flow: `${state}.${verifier}.${b64url(Buffer.from(origin))}`,
+  };
+}
+
+/** The origin the flow started on, from the cookie; null unless it is a bare http(s) origin. */
+function originFromFlow(encoded: string | undefined): string | null {
+  if (!encoded) return null;
+  try {
+    const url = new URL(Buffer.from(encoded, 'base64url').toString());
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : null;
+  } catch {
+    return null;
+  }
 }
 
 function sameString(a: string, b: string): boolean {
@@ -84,7 +97,7 @@ function sameString(a: string, b: string): boolean {
 }
 
 /** Spend the code at the broker. Throws `GoogleSignInError` for every way it can fail. */
-async function redeemCode(code: string, verifier: string) {
+async function redeemCode(code: string, verifier: string, origin: string) {
   let res: Response;
   try {
     res = await fetch(`${brokerOrigin()}/api/app-auth/token`, {
@@ -95,7 +108,7 @@ async function redeemCode(code: string, verifier: string) {
         app_secret: (env.FDEV_AUTH_APP_SECRET ?? '').trim(),
         code,
         code_verifier: verifier,
-        redirect_uri: redirectUri(),
+        redirect_uri: redirectUri(origin),
       }),
       signal: AbortSignal.timeout(BROKER_TIMEOUT_MS),
     });
@@ -130,10 +143,11 @@ export async function finishGoogleSignIn(
   query: { code?: unknown; state?: unknown; error?: unknown },
   flow: string | null,
 ): Promise<SessionResult> {
-  const [expectedState, verifier] = (flow ?? '').split('.');
+  const [expectedState, verifier, encodedOrigin] = (flow ?? '').split('.');
   const state = typeof query.state === 'string' ? query.state : '';
+  const origin = originFromFlow(encodedOrigin);
   // No cookie, or a state that is not ours: a forged or stale callback. Say nothing else about it.
-  if (!expectedState || !verifier || !state || !sameString(state, expectedState)) {
+  if (!expectedState || !verifier || !origin || !state || !sameString(state, expectedState)) {
     throw new GoogleSignInError('sign_in_failed');
   }
   // The broker's refusals arrive as ?error=<code>&state=<ours>; show the ones we have a message for.
@@ -144,7 +158,7 @@ export async function finishGoogleSignIn(
     throw new GoogleSignInError('sign_in_failed');
   }
 
-  const identity = await redeemCode(query.code, verifier);
+  const identity = await redeemCode(query.code, verifier, origin);
   try {
     return await signInWithGoogle(identity);
   } catch (err) {

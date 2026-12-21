@@ -79,18 +79,26 @@ const setCookies = (res: request.Response): string[] => {
 const flowCookieHeader = (res: request.Response) =>
   setCookies(res).find((c) => c.startsWith('fdev_google_flow='));
 
-/** Do the start step; return what the browser would hold afterwards. */
-async function start() {
-  const res = await request(app).get('/auth/google/start').expect(302);
+const HOST = 'app.acme.test';
+
+/** Do the start step on `headers`; return what the browser would hold afterwards. */
+async function start(headers: Record<string, string> = { Host: HOST }) {
+  const res = await request(app).get('/auth/google/start').set(headers).expect(302);
   const location = new URL(res.headers.location!);
   const flow = flowCookieHeader(res)!;
   const value = flow.split(';')[0]!.slice('fdev_google_flow='.length);
-  const [state, verifier] = value.split('.') as [string, string];
-  return { res, location, flow, cookie: `fdev_google_flow=${value}`, state, verifier };
+  const [state, verifier, origin] = value.split('.') as [string, string, string];
+  return { res, location, flow, cookie: `fdev_google_flow=${value}`, state, verifier, origin };
 }
 
-const callback = (cookie: string | null, query: Record<string, string>) => {
-  const r = request(app).get('/auth/google/callback').query(query);
+const redirectUriOf = (location: URL) => location.searchParams.get('redirect_uri');
+
+const callback = (
+  cookie: string | null,
+  query: Record<string, string>,
+  headers: Record<string, string> = { Host: HOST },
+) => {
+  const r = request(app).get('/auth/google/callback').query(query).set(headers);
   return cookie ? r.set('Cookie', cookie) : r;
 };
 
@@ -146,6 +154,7 @@ describe('GET /auth/google/start', () => {
     expect(flow).toMatch(/SameSite=Lax/i);
     expect(flow).toMatch(/Max-Age=600/);
     expect(flow).not.toMatch(/Secure/i); // plain http request
+    expect(flow).not.toMatch(/Domain=/i); // host-only: it must come back on the host it was set on
   });
 
   it('marks the flow cookie Secure behind an HTTPS proxy', async () => {
@@ -156,29 +165,11 @@ describe('GET /auth/google/start', () => {
     expect(flowCookieHeader(res)).toMatch(/Secure/);
   });
 
-  it('builds redirect_uri from the configured origin, never from a forged Host', async () => {
-    const res = await request(app).get('/auth/google/start').set('Host', 'evil.test').expect(302);
-    const uri = new URL(res.headers.location!).searchParams.get('redirect_uri');
-    expect(uri).toBe('https://app.acme.test/auth/google/callback');
-  });
-
   it('is a different state and verifier every time', async () => {
     const a = await start();
     const b = await start();
     expect(a.state).not.toBe(b.state);
     expect(a.verifier).not.toBe(b.verifier);
-  });
-
-  it('shows the generic failure, not a crash, when no trusted origin is configured', async () => {
-    env.APP_URL = undefined;
-    env.ALLOWED_ORIGIN = 'not a url';
-    try {
-      const res = await request(app).get('/auth/google/start').expect(302);
-      expect(res.headers.location).toBe('/login?google_error=sign_in_failed');
-      expect(flowCookieHeader(res)).toBeUndefined();
-    } finally {
-      env.ALLOWED_ORIGIN = 'http://localhost:8888';
-    }
   });
 });
 
@@ -300,5 +291,110 @@ describe('GET /auth/google/callback: the broker refuses', () => {
     const { cookie } = await start();
     const res = await callback(cookie, { error: 'sign_in_disabled', state: 'forged' }).expect(302);
     expect(res.headers.location).toBe('/login?google_error=sign_in_failed');
+  });
+});
+
+describe('redirect_uri follows the host the person is on (MD-0011)', () => {
+  const callbackOn = (origin: string) => `${origin}/auth/google/callback`;
+
+  it('uses X-Forwarded-Host over Host (the preview edge sends the fly name as Host)', async () => {
+    const { location } = await start({
+      Host: 'fdev-abc123.fly.dev',
+      'X-Forwarded-Host': 'my-app.foundingdev.com',
+    });
+    expect(redirectUriOf(location)).toBe(callbackOn('https://my-app.foundingdev.com'));
+  });
+
+  it('takes the first value of a forwarded list', async () => {
+    const { location } = await start({
+      Host: 'fdev-abc123.fly.dev',
+      'X-Forwarded-Host': 'shop.acme.test, proxy.internal',
+    });
+    expect(redirectUriOf(location)).toBe(callbackOn('https://shop.acme.test'));
+  });
+
+  it('uses plain Host when there is no forwarded host', async () => {
+    const { location } = await start({ Host: 'custom.acme.test' });
+    expect(redirectUriOf(location)).toBe(callbackOn('https://custom.acme.test'));
+  });
+
+  it('is https for a public host and http for localhost and loopback, port kept', async () => {
+    expect(redirectUriOf((await start({ Host: 'app.acme.test:8443' })).location)).toBe(
+      callbackOn('https://app.acme.test:8443'),
+    );
+    expect(redirectUriOf((await start({ Host: 'localhost:8888' })).location)).toBe(
+      callbackOn('http://localhost:8888'),
+    );
+    expect(redirectUriOf((await start({ Host: '127.0.0.1:3001' })).location)).toBe(
+      callbackOn('http://127.0.0.1:3001'),
+    );
+  });
+
+  it.each([
+    ['a path', 'evil.test/steal'],
+    ['userinfo', 'user@evil.test'],
+    ['a scheme', 'https://evil.test'],
+    ['a space', 'evil test'],
+    ['a bad port', 'evil.test:99x'],
+  ])('a host with %s falls back to the configured origin', async (_name, host) => {
+    const { location } = await start({ Host: HOST, 'X-Forwarded-Host': host });
+    expect(redirectUriOf(location)).toBe(callbackOn('https://app.acme.test')); // env.APP_URL
+  });
+
+  it('a local host in production is not trusted: falls back to the configured origin', async () => {
+    const was = env.NODE_ENV;
+    env.NODE_ENV = 'production';
+    try {
+      const { location } = await start({ Host: 'localhost:8888' });
+      expect(redirectUriOf(location)).toBe(callbackOn('https://app.acme.test'));
+    } finally {
+      env.NODE_ENV = was;
+    }
+  });
+
+  it('fails with the generic message when the host is unusable and nothing is configured', async () => {
+    env.APP_URL = undefined;
+    env.ALLOWED_ORIGIN = 'not a url';
+    try {
+      const res = await request(app)
+        .get('/auth/google/start')
+        .set({ Host: 'evil.test/steal' })
+        .expect(302);
+      expect(res.headers.location).toBe('/login?google_error=sign_in_failed');
+      expect(flowCookieHeader(res)).toBeUndefined();
+    } finally {
+      env.ALLOWED_ORIGIN = 'http://localhost:8888';
+    }
+  });
+
+  it('redeems with the SAME redirect_uri the flow started with, whatever host the callback arrives on', async () => {
+    const { cookie, state, location } = await start({
+      Host: 'fdev-abc123.fly.dev',
+      'X-Forwarded-Host': 'my-app.foundingdev.com',
+    });
+    await callback(cookie, { code: 'c', state }, { Host: 'fdev-abc123.fly.dev' }).expect(302);
+    expect(tokenCalls).toHaveLength(1);
+    expect(tokenCalls[0]!.body.redirect_uri).toBe(redirectUriOf(location));
+    expect(tokenCalls[0]!.body.redirect_uri).toBe(callbackOn('https://my-app.foundingdev.com'));
+  });
+
+  it('a flow cookie whose origin was tampered with cannot redeem anything for another host', async () => {
+    const { cookie, state } = await start();
+    const [name, value] = cookie.split('=') as [string, string];
+    const [st, verifier] = value.split('.') as [string, string];
+    const forged = `${name}=${st}.${verifier}.${Buffer.from('javascript:alert(1)').toString('base64url')}`;
+    const res = await callback(forged, { code: 'c', state }).expect(302);
+    expect(res.headers.location).toBe('/login?google_error=sign_in_failed');
+    expect(tokenCalls).toHaveLength(0);
+  });
+
+  it("a host outside the app's own list is refused by the broker: generic failure, no session", async () => {
+    reply = { status: 400, body: { error: 'redirect_uri_not_allowed' } };
+    const { cookie, state } = await start({ Host: 'attacker.test' });
+    const res = await callback(cookie, { code: 'c', state }, { Host: 'attacker.test' }).expect(302);
+    expect(tokenCalls[0]!.body.redirect_uri).toBe(callbackOn('https://attacker.test'));
+    expect(res.headers.location).toBe('/login?google_error=sign_in_failed');
+    expect(sessionCookieOf(res)).toBeUndefined();
+    expect(signInWithGoogle).not.toHaveBeenCalled();
   });
 });
