@@ -12,7 +12,7 @@
 -->
 
 - `GET /api/health` — liveness probe (process is up; does not check the database), returns `{ status: 'ok', timestamp }`.
-- `POST /api/auth/register` — body `{ email, password, name? }`. 201 `{ user }` + session cookie; 409 if the email exists; 429 `RATE_LIMITED` after `AUTH_RATE_LIMIT` (default 10) failed attempts per IP in 15 min. The first account that can sign in is `owner`; every later sign-up is `staff` (the password-less seed profile does not count). With "Continue with Google" on (all three `FDEV_AUTH_*` set), only `FDEV_OWNER_EMAIL` and `FDEV_OWNER_GOOGLE_EMAIL` are `owner`, whoever signs up first; this rule is `roleForNewUser` in `server/src/services/auth/index.ts`, shared with Google sign-in.
+- `POST /api/auth/register` — body `{ email, password, name? }`. 201 `{ user }` + session cookie; 409 if the email exists; 429 `RATE_LIMITED` after `AUTH_RATE_LIMIT` (default 10) failed attempts per IP in 15 min. The first account that can sign in is `owner`; every later sign-up is `staff` (the password-less seed profile does not count). With "Continue with Google" on (all three `FDEV_AUTH_*` set), every new account is `staff`, whoever signs up first; an account becomes `owner` only once its address is proven (Google sign-in, a verify-email link or a completed password reset) and is `FDEV_OWNER_EMAIL` or `FDEV_OWNER_GOOGLE_EMAIL`. The rule is `roleForNewUser` and `grantOwnerIfProven` in `server/src/services/auth/index.ts`.
 - `POST /api/auth/login` — body `{ email, password }`. 200 `{ user }` + session cookie, or 401; 429 `RATE_LIMITED` as for register (successful logins never count).
 - `POST /api/auth/logout` — 204, always clears the cookie.
 - `GET /api/auth/me` — 200 `{ user }` or 401. The client's "am I signed in?" probe.

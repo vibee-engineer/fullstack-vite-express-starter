@@ -5,7 +5,7 @@
  * The one owner of: the (provider, sub) → User link, linking a Google sign-in
  * to an existing email + password account (Founding Dev design D16), and
  * making the builder the owner when they sign in with Google (D9, through
- * `isOwnerEmail` / `roleForNewUser` in ./index). googleSso.ts (the HTTP flow)
+ * `markAddressVerified` / `grantOwnerIfProven` in ./index). googleSso.ts (the HTTP flow)
  * calls `signInWithGoogle` after a successful POST /token and must not repeat
  * any of this.
  *
@@ -19,8 +19,9 @@ import {
   type StoredUser,
 } from '../../repositories/authRepository';
 import {
+  grantOwnerIfProven,
   issueSession,
-  isOwnerEmail,
+  markAddressVerified,
   normalizeEmail,
   roleForNewUser,
   type SessionResult,
@@ -57,8 +58,9 @@ const PROVIDER = 'google' as const;
  *    first; the real owner can set one again by reset email. Either way Google
  *    has now proven the address, so it is marked verified.
  * 3. No account: create one with no password and the role `roleForNewUser`
- *    gives (owner only for the builder's addresses).
- * Finally, an account whose email Founding Dev names as owner becomes owner.
+ *    gives, then mark the address proven.
+ * Every path ends with a proven address, so `grantOwnerIfProven` makes the
+ * builder's account owner, however it was first created.
  */
 export async function signInWithGoogle(identity: GoogleIdentity): Promise<SessionResult> {
   const sub = typeof identity.sub === 'string' ? identity.sub.trim() : '';
@@ -72,11 +74,8 @@ export async function signInWithGoogle(identity: GoogleIdentity): Promise<Sessio
   let user = await repo.findUserByIdentity(PROVIDER, sub);
   if (!user) user = await linkByEmail(sub, email, identity.name ?? null);
 
-  if (isOwnerEmail(user.email) && user.role !== 'owner') {
-    await repo.setRole(user.id, 'owner');
-    user = { ...user, role: 'owner' };
-  }
-  return issueSession(user);
+  // A linked account's address was proven when it was linked.
+  return issueSession(await grantOwnerIfProven(user));
 }
 
 /** Steps 2 and 3: link to the account with this email, or create one, then store the link. */
@@ -89,7 +88,7 @@ async function linkByEmail(sub: string, email: string, name: string | null): Pro
         email,
         name: name?.trim() || null,
         passwordHash: null,
-        role: await roleForNewUser(email),
+        role: await roleForNewUser(),
       });
     } catch (err) {
       // A concurrent sign-in or register created it first: link to that one.
@@ -103,9 +102,7 @@ async function linkByEmail(sub: string, email: string, name: string | null): Pro
     // D16, unverified: whoever holds a session or the password may not be this person.
     await repo.deleteSessionsForUser(user.id);
     if (user.passwordHash) await repo.setPasswordHash(user.id, null);
-    const now = new Date();
-    await repo.markEmailVerified(user.id, now);
-    user = { ...user, passwordHash: null, emailVerifiedAt: now };
+    user = await markAddressVerified({ ...user, passwordHash: null });
   }
 
   const linkedUserId = await repo.linkIdentity({

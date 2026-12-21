@@ -66,18 +66,41 @@ export function isOwnerEmail(email: string): boolean {
 }
 
 /**
- * The role a new account gets. THE one owner rule.
+ * The role a new account gets.
  *
- * With "Continue with Google" on, only the addresses Founding Dev named are
- * `owner`, however they sign up; everyone else is `staff`, even if they come
- * first, so a stranger can never claim the app before the builder signs in.
+ * With "Continue with Google" on, every new account starts as `staff`: an
+ * address someone merely typed proves nothing, so typing the builder's address
+ * into the register form must never grant `owner`. Owner comes only from
+ * `grantOwnerIfProven`, once the address is proven (a Google sign-in, a
+ * verify-email link or a completed password reset).
  * With it off, the first account that can sign in owns the app and every later
  * one is staff (previously everyone got 'owner', so requireRole('owner')
  * guarded nothing).
  */
-export async function roleForNewUser(email: string): Promise<UserRole> {
-  if (googleSignInEnabled()) return isOwnerEmail(email) ? 'owner' : 'staff';
+export async function roleForNewUser(): Promise<UserRole> {
+  if (googleSignInEnabled()) return 'staff';
   return (await repo().countLoginUsers()) === 0 ? 'owner' : 'staff';
+}
+
+/**
+ * THE one owner rule for Google sign-in apps (D9): an account becomes `owner`
+ * when its address is PROVEN and Founding Dev names it as the builder's.
+ * Anything else is returned unchanged. Never demotes.
+ */
+export async function grantOwnerIfProven(user: StoredUser): Promise<StoredUser> {
+  if (!user.emailVerifiedAt || user.role === 'owner' || !isOwnerEmail(user.email)) return user;
+  await repo().setRole(user.id, 'owner');
+  return { ...user, role: 'owner' };
+}
+
+/**
+ * The address of this account is now proven: stamp it, then apply the owner
+ * rule. Every place that proves an address calls this, never
+ * `markEmailVerified` alone, so the builder becomes owner however they prove it.
+ */
+export async function markAddressVerified(user: StoredUser, at = new Date()): Promise<StoredUser> {
+  await repo().markEmailVerified(user.id, at);
+  return grantOwnerIfProven({ ...user, emailVerifiedAt: user.emailVerifiedAt ?? at });
 }
 
 /** Drop the password hash — the wire type a client is allowed to see. */
@@ -113,7 +136,7 @@ export async function register(input: Register): Promise<SessionResult> {
   // Race-safe: two concurrent registers for the same email both pass the check
   // above, but the unique constraint makes exactly one createUser win; the
   // loser surfaces as EmailTakenError from the repository.
-  const role = await roleForNewUser(email);
+  const role = await roleForNewUser();
   const user = await repo().createUser({
     email,
     name: input.name ?? null,

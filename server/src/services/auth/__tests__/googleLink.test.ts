@@ -5,7 +5,8 @@
  * One case per branch: an identity already linked; same email and verified
  * (link, keep everything); same email and NOT verified (D16: link, end every
  * session, remove the password); a new person; the builder's addresses become
- * owner, a stranger who signs in first does not. No broker, no HTTP: the
+ * owner, a stranger who signs in first does not, and typing the builder's
+ * address into the register form never grants owner until it is proven. No broker, no HTTP: the
  * identity is what POST /api/app-auth/token returned.
  */
 
@@ -18,8 +19,11 @@ import {
   type AuthRepository,
 } from '../../../repositories/authRepository';
 import { GoogleSignInError, signInWithGoogle, type GoogleIdentity } from '../googleLink';
+import { verifyEmailToken } from '../emailVerification';
 import { isOwnerEmail, login, register, verifySession } from '../index';
 import { hashPassword } from '../password';
+import { resetPassword } from '../passwordReset';
+import { issueAuthToken } from '../tokens';
 
 let repo: AuthRepository;
 
@@ -200,11 +204,43 @@ describe('the builder is owner (D9)', () => {
     expect((await repo.findUserById(existing.id))?.role).toBe('owner');
   });
 
-  it('with Google sign-in on, a password sign-up follows the same rule: first stranger is staff, builder is owner', async () => {
-    const stranger = await register({ email: 'first@example.com', password: 'password123' });
-    const builder = await register({ email: BUILDER, password: 'password123' });
-    expect(stranger.user.role).toBe('staff');
-    expect(builder.user.role).toBe('owner');
+  it("a stranger who registers with the builder's address is staff, even with a session", async () => {
+    const squatter = await register({ email: BUILDER, password: 'password123' });
+    expect(squatter.user.role).toBe('staff');
+    expect(await verifySession(squatter.token)).toMatchObject({ role: 'staff' });
+  });
+
+  it("the builder's Google sign-in then ends that account's sessions, removes its password and makes it owner", async () => {
+    const squatter = await register({ email: BUILDER, password: 'password123' });
+
+    const builder = await signInWithGoogle(identity(BUILDER));
+
+    expect(builder.user).toMatchObject({ id: squatter.user.id, role: 'owner' });
+    expect(await verifySession(squatter.token)).toBeNull();
+    expect(await login({ email: BUILDER, password: 'password123' })).toBeNull();
+    expect(await verifySession(builder.token)).toMatchObject({ role: 'owner' });
+  });
+
+  it("a password account with the builder's address becomes owner once a verify-email link proves it", async () => {
+    const account = await register({ email: BUILDER, password: 'password123' });
+    const token = await issueAuthToken(account.user.id, 'email_verify');
+    expect(await verifyEmailToken(token!)).toBe(true);
+    expect((await repo.findUserById(account.user.id))?.role).toBe('owner');
+  });
+
+  it("a password account with the builder's address becomes owner once a password reset proves it", async () => {
+    const account = await register({ email: BUILDER, password: 'password123' });
+    const token = await issueAuthToken(account.user.id, 'password_reset');
+    const reset = await resetPassword({ token: token!, password: 'brand-new-pass' });
+    expect(reset?.user.role).toBe('owner');
+  });
+
+  it('with Google sign-in on, a password sign-up from anyone else stays staff after it is verified', async () => {
+    const account = await register({ email: 'first@example.com', password: 'password123' });
+    expect(account.user.role).toBe('staff');
+    const token = await issueAuthToken(account.user.id, 'email_verify');
+    await verifyEmailToken(token!);
+    expect((await repo.findUserById(account.user.id))?.role).toBe('staff');
   });
 
   it("with Google sign-in off, FDEV_OWNER_EMAIL alone changes nothing: today's first-user rule", async () => {

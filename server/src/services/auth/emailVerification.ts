@@ -18,7 +18,7 @@ import { logger } from '../../logger';
 import { getAuthRepository } from '../../repositories/authRepository';
 import { sendEmailBounded } from '../email';
 import { verifyEmail } from '../email/templates';
-import { normalizeEmail } from './index';
+import { markAddressVerified, normalizeEmail } from './index';
 import { publicBaseUrl } from './appUrl';
 import { consumeAuthToken, issueAuthToken, TOKEN_TTL_MS } from './tokens';
 
@@ -59,6 +59,7 @@ export async function sendVerification(email: string): Promise<void> {
 export async function verifyEmailToken(token: string): Promise<boolean> {
   const userId = await consumeAuthToken(token, 'email_verify');
   if (!userId) return false;
-  await getAuthRepository().markEmailVerified(userId, new Date());
+  const user = await getAuthRepository().findUserById(userId);
+  if (user) await markAddressVerified(user);
   return true;
 }
