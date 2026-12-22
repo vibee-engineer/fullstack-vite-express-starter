@@ -1,14 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 
 import {
   GOOGLE_ERROR_PARAM,
+  GOOGLE_SIGN_IN_COPY,
   GOOGLE_SIGN_IN_ERRORS,
   GOOGLE_START_PATH,
   googleSignInErrorCode,
 } from '@shared/googleSignIn';
 
 import { Button } from '@/components/ui/button';
+import { queryClient } from '@/lib/query-client';
 import { fetchProviders } from './providers';
+import { sessionQuery } from './session';
 
 /** Google's "G", as its brand guidelines ask for on a sign-in button. */
 function GoogleMark() {
@@ -34,59 +38,164 @@ function GoogleMark() {
   );
 }
 
+/** The button's own classes, so the reserved space and the real button cannot drift apart. */
+const BUTTON_CLASS = 'w-full';
+
+/**
+ * The block under the form: an "or" rule, the button, and the line saying who handles
+ * sign-in. `ghost` renders the SAME markup invisibly while we ask the server whether
+ * Google is on, so nothing below it moves when the real block replaces it (DR4). The
+ * ghost has no words and nothing to focus or click.
+ */
+function Block({
+  ghost,
+  separated,
+  framed,
+  onStart,
+}: {
+  ghost: boolean;
+  separated: boolean;
+  framed: boolean;
+  onStart: () => void;
+}) {
+  const hidden = ghost ? 'invisible' : '';
+  return (
+    <div
+      className="space-y-4"
+      {...(ghost ? { 'aria-hidden': true, 'data-testid': 'google-signin-placeholder' } : {})}
+    >
+      {separated ? (
+        <div
+          className={`flex items-center gap-3 text-xs uppercase text-muted-foreground ${hidden}`}
+        >
+          <span className="h-px flex-1 bg-border" />
+          {ghost ? '\u00a0' : 'or'}
+          <span className="h-px flex-1 bg-border" />
+        </div>
+      ) : null}
+      {ghost ? (
+        <Button asChild variant="outline" className={`${BUTTON_CLASS} ${hidden}`}>
+          <span>{'\u00a0'}</span>
+        </Button>
+      ) : (
+        <Button asChild variant="outline" className={BUTTON_CLASS}>
+          <a
+            href={GOOGLE_START_PATH}
+            onClick={onStart}
+            {...(framed ? { target: '_blank', rel: 'noopener' } : {})}
+          >
+            <GoogleMark />
+            Continue with Google
+          </a>
+        </Button>
+      )}
+      <p className={`text-center text-xs text-muted-foreground ${hidden}`}>
+        {ghost ? '\u00a0' : GOOGLE_SIGN_IN_COPY.handledBy}
+      </p>
+    </div>
+  );
+}
+
 /**
  * "Continue with Google" for the sign-in page, plus the plain message when a
  * Google attempt came back with `?google_error=<code>` (see @shared/googleSignIn).
  *
  * The button only appears once the server says Google is on
- * (GET /api/auth/providers), so an app without it shows nothing. It opens
+ * (GET /api/auth/providers). While that is pending its space is reserved, and if the
+ * answer is "off" (or the call fails) the block collapses to nothing. It opens
  * sign-in TOP-LEVEL: Google refuses to render inside the preview's iframe, so
  * inside a frame it opens a new tab, and on its own it is a full-page redirect.
- * AuthLayout renders this; a page rarely needs to.
  *
- * `separated` puts an "or" rule above it, for use under an email + password form.
+ * In a frame, after the click, the page says to finish in the new tab and checks the
+ * session again when the person comes back (window focus, tab visible) with the
+ * app's one session probe; signed in goes to `/`. The frame may never see the new
+ * tab's cookie (a partitioned cookie on a different site), so a re-check that still
+ * finds nobody adds a link to open the app in its own tab.
+ *
+ * AuthLayout renders this; a page rarely needs to. `separated` puts an "or" rule
+ * above the button, for use under an email + password form.
  */
 export function GoogleSignIn({ separated = false }: { separated?: boolean }) {
-  const [enabled, setEnabled] = useState(false);
+  const [providers, setProviders] = useState<'pending' | 'on' | 'off'>('pending');
+  const [waiting, setWaiting] = useState(false); // framed, and the new tab is open
+  const [stillOut, setStillOut] = useState(false); // we looked again and nobody is signed in
+  const navigate = useNavigate();
+
   useEffect(() => {
     let alive = true;
     fetchProviders().then(
-      (p) => alive && setEnabled(p.google),
-      () => undefined, // can't tell: leave it off, the form still works
+      (p) => alive && setProviders(p.google ? 'on' : 'off'),
+      () => alive && setProviders('off'), // can't tell: leave it off, the form still works
     );
     return () => {
       alive = false;
     };
   }, []);
 
-  const raw = new URLSearchParams(window.location.search).get(GOOGLE_ERROR_PARAM);
-  const error = raw ? GOOGLE_SIGN_IN_ERRORS[googleSignInErrorCode(raw)] : null;
   const framed = window.self !== window.top;
 
-  if (!enabled && !error) return null;
+  // Back from the new tab: look at the session again. fetchQuery shares one request
+  // between overlapping calls, so two quick focus events are still one probe.
+  const recheck = useCallback(async () => {
+    try {
+      // A real probe (not the cached answer), and no retry backoff while someone waits.
+      const session = await queryClient.fetchQuery({ ...sessionQuery, staleTime: 0, retry: false });
+      if (session.status === 'signedIn') navigate('/', { replace: true });
+      else setStillOut(true);
+    } catch {
+      setStillOut(true); // a failed check is not "signed in"
+    }
+  }, [navigate]);
+
+  useEffect(() => {
+    if (!waiting) return;
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void recheck();
+    };
+    window.addEventListener('focus', recheck);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('focus', recheck);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [waiting, recheck]);
+
+  const raw = new URLSearchParams(window.location.search).get(GOOGLE_ERROR_PARAM);
+  const error = raw ? GOOGLE_SIGN_IN_ERRORS[googleSignInErrorCode(raw)] : null;
+
+  if (providers === 'off' && !error) return null;
   return (
-    <div className={separated && enabled ? 'mt-6 space-y-4' : 'space-y-4'}>
+    <div className={separated && providers !== 'off' ? 'mt-6 space-y-4' : 'space-y-4'}>
       {error ? (
         <p role="alert" className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
           {error}
         </p>
       ) : null}
-      {enabled ? (
-        <>
-          {separated ? (
-            <div className="flex items-center gap-3 text-xs uppercase text-muted-foreground">
-              <span className="h-px flex-1 bg-border" />
-              or
-              <span className="h-px flex-1 bg-border" />
-            </div>
+      {providers !== 'off' ? (
+        <Block
+          ghost={providers === 'pending'}
+          separated={separated}
+          framed={framed}
+          onStart={() => framed && setWaiting(true)}
+        />
+      ) : null}
+      {waiting ? (
+        <div role="status" className="space-y-1 text-center text-sm text-muted-foreground">
+          <p>{GOOGLE_SIGN_IN_COPY.finishInNewTab}</p>
+          {stillOut ? (
+            <p>
+              {GOOGLE_SIGN_IN_COPY.stillSignedOut}{' '}
+              <a
+                href={window.location.origin}
+                target="_blank"
+                rel="noopener"
+                className="underline underline-offset-2"
+              >
+                {GOOGLE_SIGN_IN_COPY.openApp}
+              </a>
+            </p>
           ) : null}
-          <Button asChild variant="outline" className="w-full">
-            <a href={GOOGLE_START_PATH} {...(framed ? { target: '_blank', rel: 'noopener' } : {})}>
-              <GoogleMark />
-              Continue with Google
-            </a>
-          </Button>
-        </>
+        </div>
       ) : null}
     </div>
   );
