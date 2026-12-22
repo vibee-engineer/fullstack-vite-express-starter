@@ -115,7 +115,7 @@ Deferred to the founding.dev docs. The compose file is Fly / Render / Railway co
 
 ## Known issues
 
-`npm audit --omit=dev` was clean on 2026-10-02 but is not today: advisories published since then (express, body-parser, qs, react-router, zod, multer and others) report 19 findings (2 critical, 11 high, 6 moderate) as of 2026-12-03; 11 of them are on the previous lockfile too, and the other 8 appear because 67 packages are now reachable from prod deps under peer resolution. Most need breaking major bumps and are tracked separately. CI reports `npm audit --audit-level=high` non-blocking so a new high never lands unnoticed.
+`npm audit` reports 9 findings (2 critical, 7 high) as of 2026-12-21; `npm audit --omit=dev` reports 3 of them (`mongoose` and `mongodb`, critical; `zod`, high). None can be fixed with a patch or minor bump, so they are open on purpose: `mongoose` 8 → 9 (the `mongodb` driver 7.x), `zod` 3 → 4, `jsdom` 25 → 31 (`parse5`, tests only), and `effect` / `mysql2`, which Prisma 7.10.1 pins exactly (they need a newer Prisma release; `npm audit fix --force` would downgrade Prisma, so do not run it). CI reports `npm audit --audit-level=high` non-blocking, so it shows as failed until those are decided and a new high never lands unnoticed.
 
 ## Install config
 
