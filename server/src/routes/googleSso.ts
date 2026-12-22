@@ -103,8 +103,11 @@ googleSsoRouter.get(
  * 404, so a published app (no token) has no such route and a guesser learns nothing.
  *
  * 200 { user } + the session cookie on success (like /api/auth/login); 502
- * { error: { code, message } } when the broker refuses (403 preview_only once the
- * app is published, a wrong secret) or is unreachable. On an invite-only app the
+ * { error: { code, message } } when the broker refuses or is unreachable. `code` is the
+ * broker's own refusal when it is one of BROKER_REFUSAL_CODES (preview_only once the
+ * app is published, invalid_client, sign_in_disabled, app_blocked,
+ * temporarily_unavailable), so the agent can say why; anything else, and an
+ * unreachable broker, is 'sign_in_failed'. On an invite-only app the
  * test person is first given a row (D20, lead-b-D-0005), so that is not a refusal.
  */
 googleSsoRouter.post(
@@ -124,7 +127,8 @@ googleSsoRouter.post(
         return next({
           status: 502,
           message: 'The preview test sign-in did not work.',
-          code: err.code,
+          // the broker's own refusal when it is one we pass on (MD-0027), else the generic one
+          code: err.brokerCode ?? 'sign_in_failed',
         });
       }
       throw err;

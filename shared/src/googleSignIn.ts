@@ -20,12 +20,13 @@ export const GOOGLE_ERROR_PARAM = 'google_error';
 /**
  * Every failure a person can be shown, with its plain message.
  * `sign_in_disabled` and `domain_not_allowed` are the broker's own codes; the
- * rest are ours (`invite_required`: the app is invite-only and this address has no row). Anything else the broker sends becomes `sign_in_failed`.
+ * rest are ours (`invite_required`: the app is invite-only and this address has no row; `app_blocked`: the broker refused a blocked app). Anything else the broker sends becomes `sign_in_failed`.
  */
 export const GOOGLE_SIGN_IN_ERRORS = {
   sign_in_disabled: 'Sign-in is turned off for this app.',
   domain_not_allowed: 'That Google account is not allowed to sign in here. Use your work account.',
   invite_required: 'Ask the owner for an invite.',
+  app_blocked: "Sign-in isn't available for this app.", // no reason is given, so no "try again"
   sign_in_failed: 'Google sign-in did not work. Try again.',
 } as const;
 
@@ -44,12 +45,39 @@ export function googleSignInFailurePath(code: GoogleSignInErrorCode): string {
 }
 
 /**
- * A Google sign-in failure that carries the code the sign-in page shows.
- * Thrown by the HTTP flow and by `googleLink.signInWithGoogle` (for example the
- * invite-only rule); the callback route turns it into `googleSignInFailurePath`.
+ * The refusal codes the broker may send that the app passes on to the agent (the
+ * preview-test route's 502 body, MD-0027). An allow-list: anything else the broker
+ * says is never echoed. `app_blocked` is also shown to a person (see above).
+ */
+export const BROKER_REFUSAL_CODES = [
+  'preview_only',
+  'invalid_client',
+  'sign_in_disabled',
+  'app_blocked',
+  'temporarily_unavailable',
+] as const;
+
+export type BrokerRefusalCode = (typeof BROKER_REFUSAL_CODES)[number];
+
+/** A broker `error` value → an allowed refusal code, or `undefined` for anything else (never the raw string). */
+export function brokerRefusalCode(raw: unknown): BrokerRefusalCode | undefined {
+  return typeof raw === 'string' && (BROKER_REFUSAL_CODES as readonly string[]).includes(raw)
+    ? (raw as BrokerRefusalCode)
+    : undefined;
+}
+
+/**
+ * A Google sign-in failure that carries the code the sign-in page shows. When the
+ * broker itself refused, `brokerCode` also carries WHICH allowed refusal it was,
+ * for the one caller that tells the agent (the preview-test route). Thrown by the
+ * HTTP flow and by `googleLink.signInWithGoogle` (for example the invite-only
+ * rule); the callback route turns `code` into `googleSignInFailurePath`.
  */
 export class GoogleSignInError extends Error {
-  constructor(public readonly code: GoogleSignInErrorCode) {
+  constructor(
+    public readonly code: GoogleSignInErrorCode,
+    public readonly brokerCode?: BrokerRefusalCode,
+  ) {
     super(code);
     this.name = 'GoogleSignInError';
   }

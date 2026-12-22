@@ -14,6 +14,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { createApp } from '../../app';
 import { env } from '../../env';
+import { TEST_APP_ID } from '../../__tests__/brokerApp';
 import { logger } from '../../logger';
 import {
   createMemoryAuthRepository,
@@ -60,7 +61,7 @@ beforeEach(() => {
   reply = { status: 200, body: IDENTITY };
   tokenCalls = [];
   env.FDEV_AUTH_URL = `${brokerUrl}/`; // a trailing slash must not double up
-  env.FDEV_AUTH_APP_ID = 'app_123';
+  env.FDEV_AUTH_APP_ID = TEST_APP_ID;
   env.FDEV_AUTH_APP_SECRET = 'app-secret-value';
   env.APP_URL = 'https://app.acme.test';
   signInWithGoogle.mockReset();
@@ -139,7 +140,7 @@ describe('GET /auth/google/start', () => {
       `${brokerUrl}/api/app-auth/google/authorize`,
     );
     const q = location.searchParams;
-    expect(q.get('app_id')).toBe('app_123');
+    expect(q.get('app_id')).toBe(TEST_APP_ID);
     expect(q.get('redirect_uri')).toBe('https://app.acme.test/auth/google/callback');
     expect(q.get('state')).toBe(state);
     expect(q.get('code_challenge_method')).toBe('S256');
@@ -189,7 +190,7 @@ describe('GET /auth/google/callback: success', () => {
       {
         url: '/api/app-auth/token',
         body: {
-          app_id: 'app_123',
+          app_id: TEST_APP_ID,
           app_secret: 'app-secret-value',
           code: 'one-time-code',
           code_verifier: verifier,
@@ -247,6 +248,31 @@ describe('GET /auth/google/callback: the app refuses', () => {
     expect(signInWithGoogle).not.toHaveBeenCalled();
   });
 
+  it('a /token refusal with app_blocked shows the blocked message (MD-0027)', async () => {
+    reply = { status: 401, body: { error: 'app_blocked' } };
+    const { cookie, state } = await start();
+    const res = await callback(cookie, { code: 'c', state }).expect(302);
+    expect(res.headers.location).toBe('/login?google_error=app_blocked');
+    expect(sessionCookieOf(res)).toBeUndefined();
+    expect(signInWithGoogle).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'sign_in_disabled',
+    'preview_only',
+    'invalid_client',
+    'temporarily_unavailable',
+    'whatever',
+  ])(
+    'a /token refusal with %s stays the generic message (D1): only app_blocked is told apart',
+    async (error) => {
+      reply = { status: 401, body: { error } };
+      const { cookie, state } = await start();
+      const res = await callback(cookie, { code: 'c', state }).expect(302);
+      expect(res.headers.location).toBe(FAILED);
+    },
+  );
+
   it('a 200 whose body is not an identity', async () => {
     reply = { status: 200, body: { email: 'ann@acme.com' } };
     const { cookie, state } = await start();
@@ -291,6 +317,7 @@ describe('GET /auth/google/callback: the broker refuses', () => {
   it.each([
     ['sign_in_disabled', 'sign_in_disabled'],
     ['domain_not_allowed', 'domain_not_allowed'],
+    ['app_blocked', 'app_blocked'], // MD-0027: its own plain message
     ['access_denied', 'sign_in_failed'], // any other code: generic
     ['<script>alert(1)</script>', 'sign_in_failed'], // never reflected
   ])('?error=%s shows %s and calls nothing', async (error, shown) => {
@@ -447,7 +474,7 @@ describe('POST /auth/google/preview-test (MD-0023, MD-0024)', () => {
     expect(tokenCalls).toEqual([
       {
         url: '/api/app-auth/preview-test-sign-in',
-        body: { app_id: 'app_123', app_secret: 'app-secret-value' },
+        body: { app_id: TEST_APP_ID, app_secret: 'app-secret-value' },
       },
     ]);
     expect(signInWithGoogle).toHaveBeenCalledWith(TEST_PERSON);
@@ -505,27 +532,48 @@ describe('POST /auth/google/preview-test (MD-0023, MD-0024)', () => {
   });
 
   it.each([
-    [403, 'preview_only'], // the app is published: the broker refuses
-    [401, 'invalid_app_secret'],
+    [403, 'preview_only'], // the app is published
+    [401, 'invalid_client'],
     [400, 'sign_in_disabled'],
-  ])('a broker %i %s is a 502 sign_in_failed, no session', async (status, error) => {
+    [403, 'app_blocked'],
+    [503, 'temporarily_unavailable'],
+  ])('a broker %i %s: 502 carrying that same code, no session (MD-0027)', async (status, error) => {
     reply = { status, body: { error } };
     const res = await call().expect(502);
-    expect(res.body.error.code).toBe('sign_in_failed');
+    expect(res.body.error.code).toBe(error);
     expect(sessionCookieOf(res)).toBeUndefined();
     expect(signInWithGoogle).not.toHaveBeenCalled();
   });
 
-  it('the broker being unreachable is the same 502', async () => {
+  it.each([
+    ['a code that is not on the list', { error: 'invalid_app_secret' }],
+    ['a made-up code', { error: 'weird_code' }],
+    ['markup', { error: '<script>alert(1)</script>' }],
+    ['an error that is not a string', { error: { code: 'preview_only' } }],
+    ['no error at all', {}],
+    ['a body that is not JSON', 'oops'],
+  ])(
+    'a broker refusal with %s is the generic 502 sign_in_failed, never echoed',
+    async (_n, body) => {
+      reply = { status: 403, body };
+      const res = await call().expect(502);
+      expect(res.body.error.code).toBe('sign_in_failed');
+      expect(JSON.stringify(res.body)).not.toContain('script');
+      expect(JSON.stringify(res.body)).not.toContain('weird_code');
+      expect(sessionCookieOf(res)).toBeUndefined();
+    },
+  );
+
+  it('the broker being unreachable is sign_in_failed, not temporarily_unavailable (only the broker says that)', async () => {
     env.FDEV_AUTH_URL = 'http://127.0.0.1:1';
     const res = await call().expect(502);
     expect(res.body.error.code).toBe('sign_in_failed');
   });
 
-  it('an invite-only app refuses the test person (no row): 502 invite_required, no session', async () => {
+  it('a user-step failure is the generic 502 sign_in_failed (the broker did not refuse)', async () => {
     signInWithGoogle.mockRejectedValue(new GoogleSignInError('invite_required'));
     const res = await call().expect(502);
-    expect(res.body.error.code).toBe('invite_required');
+    expect(res.body.error.code).toBe('sign_in_failed');
     expect(sessionCookieOf(res)).toBeUndefined();
   });
 

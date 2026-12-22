@@ -60,6 +60,7 @@ describe('GoogleSignIn', () => {
     ['sign_in_disabled', /sign-in is turned off/i],
     ['domain_not_allowed', /not allowed to sign in here/i],
     ['invite_required', /ask the owner for an invite/i],
+    ['app_blocked', /isn't available for this app/i],
     ['sign_in_failed', /did not work\. try again/i],
     ['anything_else', /did not work\. try again/i],
   ])('shows the message for ?google_error=%s', async (code, message) => {
@@ -67,6 +68,15 @@ describe('GoogleSignIn', () => {
     window.history.replaceState(null, '', `/login?google_error=${code}`);
     render(<GoogleSignIn />);
     expect((await screen.findByRole('alert')).textContent).toMatch(message);
+  });
+
+  it('a blocked app gives no reason and no "try again"', async () => {
+    providers(true);
+    window.history.replaceState(null, '', '/login?google_error=app_blocked');
+    render(<GoogleSignIn />);
+    const text = (await screen.findByRole('alert')).textContent ?? '';
+    expect(text).toMatch(/isn't available for this app/i);
+    expect(text).not.toMatch(/try again/i);
   });
 
   it('never prints the raw code from the address bar', async () => {
