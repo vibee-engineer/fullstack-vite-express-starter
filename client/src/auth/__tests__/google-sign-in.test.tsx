@@ -165,6 +165,26 @@ async function clickGoogle() {
 }
 const comeBack = () => act(async () => void window.dispatchEvent(new Event('focus')));
 
+describe('touch target (design review)', () => {
+  it('Continue with Google is 44px tall (h-11, not the Button default h-10), and so is its reserved space', async () => {
+    let release!: () => void;
+    const pending = new Promise((resolve) => {
+      release = () => resolve({ data: { google: true } });
+    });
+    mockApi(pending);
+    renderBlock();
+    const ghost = screen
+      .getByTestId('google-signin-placeholder')
+      .querySelector('span.invisible') as HTMLElement;
+    expect(ghost.classList.contains('h-11')).toBe(true);
+    expect(ghost.classList.contains('h-10')).toBe(false);
+    release();
+    const button = await screen.findByRole('link', { name: /Continue with Google/ });
+    expect(button.classList.contains('h-11')).toBe(true);
+    expect(button.classList.contains('h-10')).toBe(false);
+  });
+});
+
 describe('while Google is being checked (DR4)', () => {
   it('reserves the button’s space, with nothing to read, click or focus, then swaps it for the button', async () => {
     let release!: () => void;
@@ -178,8 +198,8 @@ describe('while Google is being checked (DR4)', () => {
     expect(placeholder.getAttribute('aria-hidden')).toBe('true');
     expect(screen.queryByRole('link')).toBeNull();
     expect(placeholder.textContent?.replace(/\u00a0/g, '')).toBe(''); // no words in the ghost
-    const ghostButton = placeholder.querySelector('span.invisible.h-10') as HTMLElement;
-    expect(ghostButton).not.toBeNull(); // same height class as the real button
+    const ghostButton = placeholder.querySelector('span.invisible.h-11') as HTMLElement;
+    expect(ghostButton).not.toBeNull(); // same height class as the real button (44px)
     const reservedRows = placeholder.children.length;
 
     release();

@@ -38,8 +38,11 @@ function GoogleMark() {
   );
 }
 
-/** The button's own classes, so the reserved space and the real button cannot drift apart. */
-const BUTTON_CLASS = 'w-full';
+/**
+ * The button's own classes, so the reserved space and the real button cannot drift apart. h-11 (44px), not
+ * the Button's default h-10: end users tap this on phones, and 44px is the minimum touch target.
+ */
+const BUTTON_CLASS = 'w-full h-11';
 
 /**
  * The block under the form: an "or" rule, the button, and the line saying who handles
