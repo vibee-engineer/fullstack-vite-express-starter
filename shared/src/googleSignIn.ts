@@ -32,6 +32,20 @@ export const GOOGLE_SIGN_IN_ERRORS = {
 
 export type GoogleSignInErrorCode = keyof typeof GOOGLE_SIGN_IN_ERRORS;
 
+/**
+ * The words on the sign-in page around the button (design review DR4, DR5), in one
+ * place. The error messages above are the other half; the client imports both.
+ */
+export const GOOGLE_SIGN_IN_COPY = {
+  /** Inside the preview frame, after the new tab opened. */
+  finishInNewTab: "Finish signing in in the new tab. This page updates when you're done.",
+  /** The frame still sees no session after the person came back. */
+  stillSignedOut: 'Still not signed in here?',
+  openApp: 'Open your app in a new tab.',
+  /** Under the button: Google's consent screen names Founding Dev. */
+  handledBy: 'Sign-in is handled securely by Founding Dev.',
+} as const;
+
 /** A code from outside (a broker `error` parameter, a URL) → a known code, or the generic one. */
 export function googleSignInErrorCode(raw: string | null | undefined): GoogleSignInErrorCode {
   return raw && Object.hasOwn(GOOGLE_SIGN_IN_ERRORS, raw)
