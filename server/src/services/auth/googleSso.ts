@@ -15,6 +15,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 
 import {
+  brokerRefusalCode,
   GOOGLE_CALLBACK_PATH,
   GoogleSignInError,
   googleSignInErrorCode,
@@ -127,13 +128,20 @@ async function brokerIdentity(path: string, body: Record<string, string>, what: 
     throw new GoogleSignInError('sign_in_failed');
   }
   if (!res.ok) {
-    // 400/401/403 { error }: a reused or expired code, a wrong secret, a published app. Log the broker's code, never the request.
+    // 400/401/403 { error }: a reused or expired code, a wrong secret, a published app, a blocked app.
+    // Log the broker's code, never the request.
     const refusal = (await res.json().catch(() => null)) as { error?: unknown } | null;
     logger.warn(
       { status: res.status, error: refusal?.error },
       `Google sign-in: broker refused ${what}`,
     );
-    throw new GoogleSignInError('sign_in_failed');
+    // Only an allowed code is carried on; a person is told apart only for a blocked app,
+    // every other refusal stays the generic 'sign_in_failed' (D1).
+    const brokerCode = brokerRefusalCode(refusal?.error);
+    throw new GoogleSignInError(
+      brokerCode === 'app_blocked' ? 'app_blocked' : 'sign_in_failed',
+      brokerCode,
+    );
   }
   const parsed = IdentitySchema.safeParse(await res.json().catch(() => null));
   if (!parsed.success) {

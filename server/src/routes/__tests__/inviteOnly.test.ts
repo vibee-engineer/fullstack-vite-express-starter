@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { createApp } from '../../app';
 import { env } from '../../env';
+import { TEST_APP_ID } from '../../__tests__/brokerApp';
 import { authLimiter, emailSendLimiter } from '../../middleware/rate-limit';
 import {
   createMemoryAuthRepository,
@@ -46,7 +47,7 @@ beforeEach(async () => {
     },
   });
   env.FDEV_AUTH_URL = 'https://api.example.test';
-  env.FDEV_AUTH_APP_ID = 'app_1';
+  env.FDEV_AUTH_APP_ID = TEST_APP_ID;
   env.FDEV_AUTH_APP_SECRET = 'test-secret';
   env.FDEV_OWNER_EMAIL = BUILDER;
   env.APP_URL = 'https://app.acme.test';
