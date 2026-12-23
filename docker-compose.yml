@@ -56,6 +56,13 @@ services:
       - ./shared:/app/shared
       - /app/node_modules
       - /app/server/node_modules
+      # Uploaded files (server/src/routes/files.ts, UPLOAD_DIR default `uploads`
+      # under /app/server). A NAMED volume, because the container's own disk is
+      # replaced at every publish and anything written there is lost while the
+      # database row for it stays. Mounted AFTER the ./server bind so it wins
+      # for this one folder. Do not remove it or point UPLOAD_DIR elsewhere
+      # unless the files are stored in S3 (STORAGE_DRIVER=s3).
+      - uploads-data:/app/server/uploads
 
   client:
     build:
@@ -89,3 +96,4 @@ services:
 
 volumes:
   db-data:
+  uploads-data:
