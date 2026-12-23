@@ -20,12 +20,19 @@ import { IdParamSchema, PaginationQuerySchema } from '@shared/schemas/common';
 import type { FileMeta } from '@shared/types';
 
 import { asyncHandler } from '../middleware/async-handler';
+import { authRequired } from '../middleware/auth';
 import { uploadSingle } from '../middleware/upload';
 import { validate } from '../middleware/validate';
 import { getFileRepository, type StoredFile } from '../repositories/fileRepository';
 import { getStorage } from '../services/storage';
 
 export const filesRouter = Router();
+
+// Every file route needs a signed-in user. Without this the app's own address
+// was enough to list, download, upload and delete every file. The guard sits on
+// the router (not the mount in routes/index.ts) so it holds wherever this
+// router is mounted. 401 UNAUTHENTICATED comes from `authRequired`.
+filesRouter.use(authRequired);
 
 const notFound = (id: string) => ({
   status: 404,

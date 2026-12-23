@@ -15,6 +15,7 @@ import { createMemoryAuthRepository, setAuthRepository } from '../../repositorie
 import { createMemoryFileRepository, setFileRepository } from '../../repositories/fileRepository';
 import { createMemoryTaskRepository, setTaskRepository } from '../../repositories/taskRepository';
 import { LocalDiskDriver, setStorage } from '../../services/storage';
+import { signedInAgent } from './signedInAgent';
 
 const app = createApp();
 let dir: string;
@@ -68,14 +69,15 @@ describe('register roles', () => {
 
 describe('file download hardening', () => {
   it('does not serve an uploaded text/html file as an active same-origin document', async () => {
-    const up = await request(app)
+    const agent = await signedInAgent(app);
+    const up = await agent
       .post('/api/files')
       .attach('file', Buffer.from('<script>alert(document.domain)</script>'), {
         filename: 'x.html',
         contentType: 'text/html',
       });
     expect(up.status).toBe(201);
-    const res = await request(app).get(`/api/files/${up.body.id}`);
+    const res = await agent.get(`/api/files/${up.body.id}`);
     expect(res.status).toBe(200);
     const csp = String(res.headers['content-security-policy'] ?? '');
     const disposition = String(res.headers['content-disposition'] ?? '');
@@ -84,13 +86,14 @@ describe('file download hardening', () => {
   });
 
   it('downloads a file whose name is outside Latin-1 (RFC 5987 upload) instead of 500ing', async () => {
-    const up = await request(app).post('/api/files').attach('file', Buffer.from('hello'), {
+    const agent = await signedInAgent(app);
+    const up = await agent.post('/api/files').attach('file', Buffer.from('hello'), {
       filename: '报价单.pdf',
       contentType: 'application/pdf',
     });
     expect(up.status).toBe(201);
     expect(up.body.filename).toBe('报价单.pdf'); // not latin1 mojibake
-    const res = await request(app).get(`/api/files/${up.body.id}`);
+    const res = await agent.get(`/api/files/${up.body.id}`);
     expect(res.status).toBe(200);
   });
 });
@@ -120,20 +123,19 @@ describe('task list pagination', () => {
 
 describe('file list pagination', () => {
   it('can reach files beyond the first page (cursor was accepted but ignored)', async () => {
+    const agent = await signedInAgent(app);
     for (let i = 0; i < 5; i += 1) {
-      await request(app)
+      await agent
         .post('/api/files')
         .attach('file', Buffer.from(`f${i}`), { filename: `f${i}.txt`, contentType: 'text/plain' });
     }
-    const page1 = await request(app).get('/api/files?limit=2');
+    const page1 = await agent.get('/api/files?limit=2');
     expect(page1.body.total).toBe(5);
     const seen = new Set<string>(page1.body.items.map((f: { id: string }) => f.id));
     let cursor: string | null | undefined = page1.body.nextCursor;
     let pages = 1;
     while (cursor && pages < 10) {
-      const next = await request(app).get(
-        `/api/files?limit=2&cursor=${encodeURIComponent(cursor)}`,
-      );
+      const next = await agent.get(`/api/files?limit=2&cursor=${encodeURIComponent(cursor)}`);
       expect(next.status).toBe(200);
       for (const f of next.body.items) seen.add(f.id);
       cursor = next.body.nextCursor;
