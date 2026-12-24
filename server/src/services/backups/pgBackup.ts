@@ -17,7 +17,7 @@
 
 import { spawn } from 'node:child_process';
 
-import { getStorage } from '../storage';
+import { getBackupStorage } from '../storage';
 import type { StorageDriver } from '../storage';
 
 /** Parsed Postgres connection parameters. */
@@ -83,7 +83,7 @@ function backupTimestamp(now: Date): string {
 const DUMP_SUFFIX = '.dump';
 
 function resolveDeps(deps: BackupDeps) {
-  const storage = deps.storage ?? getStorage();
+  const storage = deps.storage ?? getBackupStorage();
   const prefix = (deps.prefix ?? 'backups').replace(/\/+$/, '');
   const runner = deps.runner ?? defaultRunner;
   const now = deps.now ?? (() => new Date());

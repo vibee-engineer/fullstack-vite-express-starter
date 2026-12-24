@@ -10,8 +10,16 @@
 import type { Readable } from 'node:stream';
 
 export interface StorageDriver {
-  /** Persist `body` under `key`, overwriting any existing object. */
-  save(key: string, body: Buffer, contentType: string): Promise<void>;
+  /**
+   * Persist `body` under `key`, overwriting any existing object. `filename` is
+   * the person's own name for it; a driver may keep it, or ignore it.
+   */
+  save(
+    key: string,
+    body: Buffer,
+    contentType: string,
+    options?: { filename?: string },
+  ): Promise<void>;
   /** A readable stream of the object's bytes. Rejects if the key is absent. */
   getStream(key: string): Promise<Readable>;
   /** Whole-object read — convenient for small files and tests. */

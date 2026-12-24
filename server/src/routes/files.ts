@@ -19,6 +19,7 @@ import { Router } from 'express';
 import { IdParamSchema, PaginationQuerySchema } from '@shared/schemas/common';
 import type { FileMeta } from '@shared/types';
 
+import { logger } from '../logger';
 import { asyncHandler } from '../middleware/async-handler';
 import { authRequired } from '../middleware/auth';
 import { uploadSingle } from '../middleware/upload';
@@ -80,7 +81,7 @@ filesRouter.post(
     const storageKey = `${randomUUID()}${ext}`;
     const contentType = file.mimetype || 'application/octet-stream';
 
-    await getStorage().save(storageKey, file.buffer, contentType);
+    await getStorage().save(storageKey, file.buffer, contentType, { filename });
 
     let stored: StoredFile;
     try {
@@ -137,7 +138,11 @@ filesRouter.get(
     let stream;
     try {
       stream = await getStorage().getStream(file.storageKey);
-    } catch {
+    } catch (err) {
+      // A store that answers "cannot right now" (it says so with a status) is
+      // not a missing file: pass its own message on.
+      const { status } = err as { status?: number };
+      if (typeof status === 'number' && status !== 404) return next(err);
       // Row exists but the blob is gone (manual bucket edit, failed cleanup).
       return next({
         status: 404,
@@ -180,7 +185,7 @@ filesRouter.delete(
     // leaves an orphan blob (logged), never a dangling reference.
     await getStorage()
       .delete(removed.storageKey)
-      .catch(() => {});
+      .catch((err: unknown) => logger.warn({ err }, 'file contents not deleted'));
     res.status(204).end();
   }),
 );

@@ -2,6 +2,7 @@ import { createApp } from './app';
 import { env, isPostgres, isMongo, skipDb } from './env';
 import { registerBackupJob } from './services/backups';
 import { registerJobs, runner, scheduler } from './services/jobs';
+import { moveUploadsToFounding } from './services/storage';
 import { logger } from './logger';
 
 /**
@@ -42,6 +43,8 @@ async function main() {
   // Daily Postgres backup, if BACKUP_DAILY_AT is set. See services/backups.
   registerBackupJob(scheduler);
   scheduler.start();
+  // Files uploaded before this app had a Founding.dev key. A no-op without one.
+  moveUploadsToFounding();
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
