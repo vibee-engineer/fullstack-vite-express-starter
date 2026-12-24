@@ -16,6 +16,7 @@ export interface FileDoc {
   contentType: string;
   size: number;
   storageKey: string;
+  ownerId: string | null;
   createdAt: Date;
 }
 
@@ -25,11 +26,13 @@ const FileMongooseSchema = new Schema<FileDoc>(
     contentType: { type: String, required: true },
     size: { type: Number, required: true },
     storageKey: { type: String, required: true },
+    ownerId: { type: String, default: null },
   },
   { timestamps: { createdAt: true, updatedAt: false } },
 );
 
 FileMongooseSchema.index({ createdAt: -1 });
+FileMongooseSchema.index({ ownerId: 1, createdAt: -1 });
 
 export const File: Model<FileDoc> =
   (models.File as Model<FileDoc> | undefined) ?? model<FileDoc>('File', FileMongooseSchema);

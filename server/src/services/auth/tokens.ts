@@ -13,6 +13,7 @@
  */
 
 import { getAuthRepository, type AuthTokenPurpose } from '../../repositories/authRepository';
+import { serialized } from '../serialized';
 import { hashToken, newSessionToken } from './password';
 
 export const TOKEN_TTL_MS: Record<AuthTokenPurpose, number> = {
@@ -35,33 +36,17 @@ const HOUR_MS = 60 * 60 * 1000;
  * answers null. A throttled request therefore leaves nothing behind: it cannot
  * extend the cooldown, use up the hourly cap, or replace the real owner's link.
  * (Rows are ordered by creation time, ties by hash, the same on all three repos.)
+ *
+ * One at a time per address inside this process: insert-then-check alone still
+ * lets two requests whose inserts overlap both read themselves as oldest
+ * (measured on Postgres 17: 2 of 8 sent). Requests for one address served by
+ * DIFFERENT processes (two machines, concurrent Vercel instances) can still both
+ * win, within the insert latency plus clock skew; then two emails go out, but
+ * the winner only invalidates older links, so at least one link always works.
+ * The hourly cap bounds the overshoot.
  */
 export function issueAuthToken(userId: string, purpose: AuthTokenPurpose): Promise<string | null> {
   return serialized(`${userId}:${purpose}`, () => issueOnce(userId, purpose));
-}
-
-/**
- * One at a time per address inside this process. Insert-then-check alone still
- * lets two requests whose inserts overlap both read themselves as oldest
- * (measured on Postgres 17: 2 of 8 sent), so the in-process queue makes the
- * single-process case exact. Requests for one address served by DIFFERENT processes
- * (two machines, or concurrent Vercel instances) can still both win, within the
- * insert latency plus the clock skew between hosts; then two emails go out, but
- * the winner only invalidates older links, so at least one link always works.
- * The hourly cap bounds the overshoot. Memory is one promise per address in flight.
- */
-const queues = new Map<string, Promise<unknown>>();
-function serialized<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const run = (queues.get(key) ?? Promise.resolve()).then(fn, fn);
-  const tail = run.then(
-    () => undefined,
-    () => undefined,
-  );
-  queues.set(key, tail);
-  void tail.then(() => {
-    if (queues.get(key) === tail) queues.delete(key);
-  });
-  return run;
 }
 
 /** Strictly increasing creation stamps: two requests in one millisecond still have an order. */

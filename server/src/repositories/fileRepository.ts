@@ -8,9 +8,14 @@
  *
  * `storageKey` is internal — the route maps a `StoredFile` to the `FileMeta`
  * wire type (dropping the key, adding the download url) before responding.
+ *
+ * A file belongs to the person who uploaded it: every read and delete takes the
+ * caller's `OwnerScope` first and applies the `private` rule of
+ * middleware/scope.ts. `totalBytes` alone is unscoped: the disk is shared.
  */
 
 import { isMongo, isPostgres } from '../env';
+import { canSee, visibleTo, type OwnerScope } from '../middleware/scope';
 import { isObjectId } from './taskRepository';
 
 /** A file row including the internal storage key. */
@@ -20,6 +25,8 @@ export interface StoredFile {
   contentType: string;
   size: number;
   storageKey: string;
+  /** Who uploaded it; `null` when nobody was signed in. */
+  ownerId: string | null;
   createdAt: Date;
 }
 
@@ -31,15 +38,18 @@ export interface NewFile {
 }
 
 export interface FileRepository {
-  create(input: NewFile): Promise<StoredFile>;
-  findById(id: string): Promise<StoredFile | null>;
+  /** Created as the scope's owner. */
+  create(scope: OwnerScope, input: NewFile): Promise<StoredFile>;
+  findById(scope: OwnerScope, id: string): Promise<StoredFile | null>;
   /** Newest first. `total` ignores `limit`. */
-  list(query: {
-    limit: number;
-    cursor?: string;
-  }): Promise<{ items: StoredFile[]; total: number; nextCursor: string | null }>;
+  list(
+    scope: OwnerScope,
+    query: { limit: number; cursor?: string },
+  ): Promise<{ items: StoredFile[]; total: number; nextCursor: string | null }>;
   /** Deletes the row and returns it (so the caller can delete the blob), or null. */
-  remove(id: string): Promise<StoredFile | null>;
+  remove(scope: OwnerScope, id: string): Promise<StoredFile | null>;
+  /** Bytes held by every file of every owner (the storage cap reads this). */
+  totalBytes(): Promise<number>;
 }
 
 // ---------------------------------------------------------------------------
@@ -55,42 +65,46 @@ export function createPrismaFileRepository(): FileRepository {
     contentType: string;
     size: number;
     storageKey: string;
+    ownerId: string | null;
     createdAt: Date;
   }): StoredFile => ({ ...row });
 
   return {
-    async create(input) {
+    async create(scope, input) {
       const prisma = await db();
-      const row = await prisma.file.create({ data: input });
+      const row = await prisma.file.create({ data: { ...input, ownerId: scope.ownerId } });
       return toFile(row);
     },
 
-    async findById(id) {
+    async findById(scope, id) {
       const prisma = await db();
-      const row = await prisma.file.findUnique({ where: { id } });
+      const row = await prisma.file.findFirst({ where: { id, ...visibleTo(scope, 'private') } });
       return row ? toFile(row) : null;
     },
 
-    async list({ limit, cursor }) {
+    async list(scope, { limit, cursor }) {
       const prisma = await db();
+      const where = visibleTo(scope, 'private');
       const [rows, total] = await Promise.all([
         prisma.file.findMany({
+          where,
           // id tiebreak: a stable total order, so a cursor never skips/repeats.
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           take: limit + 1,
           ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
         }),
-        prisma.file.count(),
+        prisma.file.count({ where }),
       ]);
       const page = rows.slice(0, limit);
       const nextCursor = rows.length > limit ? (page[page.length - 1]?.id ?? null) : null;
       return { items: page.map(toFile), total, nextCursor };
     },
 
-    async remove(id) {
+    async remove(scope, id) {
       const prisma = await db();
       try {
-        const row = await prisma.file.delete({ where: { id } });
+        // The owner filter is part of the DELETE itself: no read-then-delete window.
+        const row = await prisma.file.delete({ where: { id, ...visibleTo(scope, 'private') } });
         return toFile(row);
       } catch (err) {
         if (
@@ -102,6 +116,12 @@ export function createPrismaFileRepository(): FileRepository {
         }
         throw err;
       }
+    },
+
+    async totalBytes() {
+      const prisma = await db();
+      const sum = await prisma.file.aggregate({ _sum: { size: true } });
+      return sum._sum.size ?? 0;
     },
   };
 }
@@ -119,6 +139,7 @@ export function createMongooseFileRepository(): FileRepository {
     contentType: string;
     size: number;
     storageKey: string;
+    ownerId?: string | null;
     createdAt: Date;
   }): StoredFile => ({
     id: String(doc._id),
@@ -126,28 +147,32 @@ export function createMongooseFileRepository(): FileRepository {
     contentType: doc.contentType,
     size: doc.size,
     storageKey: doc.storageKey,
+    ownerId: doc.ownerId ?? null,
     createdAt: doc.createdAt,
   });
 
   return {
-    async create(input) {
+    async create(scope, input) {
       const File = await model();
-      const doc = await File.create(input);
+      const doc = await File.create({ ...input, ownerId: scope.ownerId });
       return fromDoc(doc);
     },
 
-    async findById(id) {
+    async findById(scope, id) {
       if (!isObjectId(id)) return null;
       const File = await model();
-      const doc = await File.findById(id).exec();
+      const doc = await File.findOne({ _id: id, ...visibleTo(scope, 'private') }).exec();
       return doc ? fromDoc(doc) : null;
     },
 
-    async list({ limit, cursor }) {
+    async list(scope, { limit, cursor }) {
       const File = await model();
-      const pageFilter: Record<string, unknown> = {};
+      const visible = visibleTo(scope, 'private');
+      const pageFilter: Record<string, unknown> = { ...visible };
       if (cursor) {
-        const at = isObjectId(cursor) ? await File.findById(cursor).exec() : null;
+        const at = isObjectId(cursor)
+          ? await File.findOne({ _id: cursor, ...visible }).exec()
+          : null;
         if (at) {
           pageFilter.$or = [
             { createdAt: { $lt: at.createdAt } },
@@ -160,18 +185,26 @@ export function createMongooseFileRepository(): FileRepository {
           .sort({ createdAt: -1, _id: -1 })
           .limit(limit + 1)
           .exec(),
-        File.countDocuments().exec(),
+        File.countDocuments(visible).exec(),
       ]);
       const page = docs.slice(0, limit);
       const nextCursor = docs.length > limit ? String(page[page.length - 1]?._id) : null;
       return { items: page.map(fromDoc), total, nextCursor };
     },
 
-    async remove(id) {
+    async remove(scope, id) {
       if (!isObjectId(id)) return null;
       const File = await model();
-      const doc = await File.findByIdAndDelete(id).exec();
+      const doc = await File.findOneAndDelete({ _id: id, ...visibleTo(scope, 'private') }).exec();
       return doc ? fromDoc(doc) : null;
+    },
+
+    async totalBytes() {
+      const File = await model();
+      const [sum] = await File.aggregate<{ bytes: number }>([
+        { $group: { _id: null, bytes: { $sum: '$size' } } },
+      ]).exec();
+      return sum?.bytes ?? 0;
     },
   };
 }
@@ -186,30 +219,41 @@ export function createMemoryFileRepository(): FileRepository {
   const nextId = () => `mem_file_${++counter}_${Date.now().toString(36)}`;
 
   return {
-    async create(input) {
-      const file: StoredFile = { id: nextId(), createdAt: new Date(), ...input };
+    async create(scope, input) {
+      const file: StoredFile = {
+        id: nextId(),
+        createdAt: new Date(),
+        ...input,
+        ownerId: scope.ownerId,
+      };
       rows.set(file.id, file);
       return file;
     },
 
-    async findById(id) {
-      return rows.get(id) ?? null;
+    async findById(scope, id) {
+      const row = rows.get(id);
+      return row && canSee(scope, row, 'private') ? row : null;
     },
 
-    async list({ limit, cursor }) {
-      const sorted = [...rows.values()].sort(
-        (a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : -1),
-      );
+    async list(scope, { limit, cursor }) {
+      const sorted = [...rows.values()]
+        .filter((f) => canSee(scope, f, 'private'))
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : -1));
       const start = cursor ? sorted.findIndex((f) => f.id === cursor) + 1 : 0;
       const page = sorted.slice(start, start + limit);
       const nextCursor = start + limit < sorted.length ? (page[page.length - 1]?.id ?? null) : null;
       return { items: page, total: sorted.length, nextCursor };
     },
 
-    async remove(id) {
-      const row = rows.get(id) ?? null;
-      if (row) rows.delete(id);
+    async remove(scope, id) {
+      const row = rows.get(id);
+      if (!row || !canSee(scope, row, 'private')) return null;
+      rows.delete(id);
       return row;
+    },
+
+    async totalBytes() {
+      return [...rows.values()].reduce((sum, f) => sum + f.size, 0);
     },
   };
 }

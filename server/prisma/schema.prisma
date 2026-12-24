@@ -81,9 +81,13 @@ model File {
   size        Int
   /// Opaque key the storage driver round-trips. Never sent to a client.
   storageKey  String
+  /// The uploader's user id; null when the app has no sign-in. No relation on
+  /// purpose: a cascade would drop the row and leave its bytes on disk, uncounted.
+  ownerId     String?
   createdAt   DateTime @default(now())
 
   @@index([createdAt])
+  @@index([ownerId, createdAt])
 }
 
 /// Task lifecycle. Mirrors `TASK_STATUSES` in shared/src/schemas/task.ts —
