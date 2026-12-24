@@ -56,13 +56,14 @@ export function getBackupStorage(): StorageDriver {
 
 /**
  * Once, at boot: files uploaded before this app had a key are copied to
- * Founding.dev in the background. A file that could not be copied stays on disk
- * and is still served; the next boot tries it again.
+ * Founding.dev in the background. The originals stay on disk, so an owner who goes
+ * back to an older version of the app loses nothing. A file that could not be
+ * copied is still served from disk; the next boot tries it again.
  */
-export function moveUploadsToFounding(): void {
+export function copyUploadsToFounding(): void {
   const storage = getStorage();
   if (!(storage instanceof FoundingDriver)) return;
-  storage.moveLocalUploads().catch((err: unknown) => logger.error({ err }, 'uploads move failed'));
+  storage.copyLocalUploads().catch((err: unknown) => logger.error({ err }, 'uploads copy failed'));
 }
 
 /** Test/dev hook — swap the active driver. Pass `null` to reset. */

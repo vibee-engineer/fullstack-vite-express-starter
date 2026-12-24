@@ -3,7 +3,7 @@
  * stand-in service, and which storage getStorage() picks.
  */
 
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import express from 'express';
@@ -67,6 +67,24 @@ describe('getStorage', () => {
     env.STORAGE_DRIVER = 's3';
     expect(getStorage()).toBeInstanceOf(S3Driver);
     expect(getBackupStorage()).toBeInstanceOf(S3Driver);
+  });
+});
+
+describe('going back to the older version of the app', () => {
+  it('finds every file where its disk storage looks, after the copy', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'rollback-'));
+    try {
+      await writeFile(path.join(dir, 'old.txt'), 'uploaded before the key');
+      const founded = new FoundingDriver({ env: fake.env, localDir: dir, log: () => {} });
+      expect(await founded.copyLocalUploads()).toEqual({ copied: 1, failed: 0 });
+      expect(await founded.copyLocalUploads()).toEqual({ copied: 0, failed: 0 });
+      // The older version of the app has only this driver.
+      expect((await new LocalDiskDriver(dir).read('old.txt')).toString()).toBe(
+        'uploaded before the key',
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
