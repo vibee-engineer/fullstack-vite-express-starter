@@ -14,6 +14,7 @@
 
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { pipeline } from 'node:stream';
 
 import { Router } from 'express';
 import { IdParamSchema, PaginationQuerySchema } from '@shared/schemas/common';
@@ -57,7 +58,7 @@ function toMeta(file: StoredFile): FileMeta {
   };
 }
 
-/** A failed delete leaves unused bytes, never a dangling row: log which ones. */
+/** Clean up after a save that failed. If that fails too, log which bytes are left. */
 async function deleteBlob(storageKey: string): Promise<void> {
   await getStorage()
     .delete(storageKey)
@@ -96,8 +97,8 @@ filesRouter.post(
 
     const scope = ownerScope(req);
     const stored = await withStorageRoom(file.size, async () => {
-      await getStorage().save(storageKey, file.buffer, contentType);
       try {
+        await getStorage().save(storageKey, file.buffer, contentType, { filename });
         return await getFileRepository().create(scope, {
           filename,
           contentType,
@@ -105,7 +106,8 @@ filesRouter.post(
           storageKey,
         });
       } catch (err) {
-        // The row failed after the blob was written — don't leak an orphan blob.
+        // No row, so nobody can reach the bytes: don't leave them behind. A save that
+        // failed may still have stored them (only its reply got lost).
         await deleteBlob(storageKey);
         throw err;
       }
@@ -153,7 +155,11 @@ filesRouter.get(
     let stream;
     try {
       stream = await getStorage().getStream(file.storageKey);
-    } catch {
+    } catch (err) {
+      // A store that answers "cannot right now" (it says so with a status) is
+      // not a missing file: pass its own message on.
+      const { status } = err as { status?: number };
+      if (typeof status === 'number' && status !== 404) return next(err);
       // Row exists but the blob is gone (manual bucket edit, failed cleanup).
       return next({
         status: 404,
@@ -176,23 +182,27 @@ filesRouter.get(
       `${active ? 'attachment' : 'inline'}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(file.filename).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`,
     );
     if (active) res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
-    stream.on('error', () => {
-      if (!res.headersSent) res.status(500);
-      res.end();
+    // `pipeline`, not `pipe`: a visitor who leaves mid-download also closes the
+    // stream from the store, and a broken one never ends as a complete answer.
+    pipeline(stream, res, (err) => {
+      if (err) logger.warn({ err }, 'download cut short');
     });
-    stream.pipe(res);
   }),
 );
 
-/** DELETE /api/files/:id → 204 | 404. Removes the row AND the blob. */
+/** DELETE /api/files/:id → 204 | 404. Removes the blob AND the row. */
 filesRouter.delete(
   '/:id',
   validate(IdParamSchema, 'params'),
   asyncHandler(async (req, res, next) => {
     const { id } = req.params as { id: string };
-    const removed = await getFileRepository().remove(ownerScope(req), id);
-    if (!removed) return next(notFound(id));
-    await deleteBlob(removed.storageKey);
+    const file = await getFileRepository().findById(ownerScope(req), id);
+    if (!file) return next(notFound(id));
+    // Bytes first, then the row. If the store cannot remove them the error goes to
+    // the person and the file stays listed, so they can try again; 204 always means
+    // gone. Removing the bytes again is safe.
+    await getStorage().delete(file.storageKey);
+    await getFileRepository().remove(ownerScope(req), id);
     res.status(204).end();
   }),
 );

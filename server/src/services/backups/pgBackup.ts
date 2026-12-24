@@ -16,8 +16,10 @@
  */
 
 import { spawn } from 'node:child_process';
+import path from 'node:path';
 
-import { getStorage } from '../storage';
+import { env } from '../../env';
+import { getBackupStorage } from '../storage';
 import type { StorageDriver } from '../storage';
 
 /** Parsed Postgres connection parameters. */
@@ -83,8 +85,12 @@ function backupTimestamp(now: Date): string {
 const DUMP_SUFFIX = '.dump';
 
 function resolveDeps(deps: BackupDeps) {
-  const storage = deps.storage ?? getStorage();
-  const prefix = (deps.prefix ?? 'backups').replace(/\/+$/, '');
+  const storage = deps.storage ?? getBackupStorage();
+  // The one owner of the backup folder: BACKUP_PREFIX as a plain folder name
+  // ("/x" and "./x" mean "x"; nothing means "backups", never the uploads root).
+  const prefix =
+    path.posix.normalize(`/${deps.prefix ?? env.BACKUP_PREFIX}`).replace(/^\/+|\/+$/g, '') ||
+    'backups';
   const runner = deps.runner ?? defaultRunner;
   const now = deps.now ?? (() => new Date());
   return { storage, prefix, runner, now };
