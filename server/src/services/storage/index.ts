@@ -56,9 +56,11 @@ export function getBackupStorage(): StorageDriver {
 
 /**
  * Once, at boot: files uploaded before this app had a key are copied to
- * Founding.dev in the background. The originals stay on disk, so an owner who goes
- * back to an older version of the app loses nothing. A file that could not be
- * copied is still served from disk; the next boot tries it again.
+ * Founding.dev in the background. Only files still on this disk can be copied:
+ * without a volume for the uploads folder, a publish has already replaced it and
+ * earlier files are lost. The originals stay on disk, so an older version of the
+ * app still finds them; it does not see files uploaded after the change. A file
+ * that could not be copied is still served from disk; the next boot tries again.
  */
 export function copyUploadsToFounding(): void {
   const storage = getStorage();

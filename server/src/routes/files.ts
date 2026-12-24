@@ -14,6 +14,7 @@
 
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { pipeline } from 'node:stream';
 
 import { Router } from 'express';
 import { IdParamSchema, PaginationQuerySchema } from '@shared/schemas/common';
@@ -81,10 +82,9 @@ filesRouter.post(
     const storageKey = `${randomUUID()}${ext}`;
     const contentType = file.mimetype || 'application/octet-stream';
 
-    await getStorage().save(storageKey, file.buffer, contentType, { filename });
-
     let stored: StoredFile;
     try {
+      await getStorage().save(storageKey, file.buffer, contentType, { filename });
       stored = await getFileRepository().create({
         filename,
         contentType,
@@ -92,10 +92,13 @@ filesRouter.post(
         storageKey,
       });
     } catch (err) {
-      // The row failed after the blob was written — don't leak an orphan blob.
+      // No row, so nobody can reach the bytes: don't leave them behind. A save that
+      // failed may still have stored them (only its reply got lost).
       await getStorage()
         .delete(storageKey)
-        .catch(() => {});
+        .catch((cleanup: unknown) =>
+          logger.warn({ err: cleanup, storageKey }, 'file contents not deleted'),
+        );
       throw err;
     }
 
@@ -165,11 +168,11 @@ filesRouter.get(
       `${active ? 'attachment' : 'inline'}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(file.filename).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`,
     );
     if (active) res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
-    stream.on('error', () => {
-      if (!res.headersSent) res.status(500);
-      res.end();
+    // `pipeline`, not `pipe`: a visitor who leaves mid-download also closes the
+    // stream from the store, and a broken one never ends as a complete answer.
+    pipeline(stream, res, (err) => {
+      if (err) logger.warn({ err }, 'download cut short');
     });
-    stream.pipe(res);
   }),
 );
 
@@ -179,13 +182,13 @@ filesRouter.delete(
   validate(IdParamSchema, 'params'),
   asyncHandler(async (req, res, next) => {
     const { id } = req.params as { id: string };
-    const removed = await getFileRepository().remove(id);
-    if (!removed) return next(notFound(id));
-    // Best-effort blob delete; the row is already gone, so a failure here just
-    // leaves an orphan blob (logged), never a dangling reference.
-    await getStorage()
-      .delete(removed.storageKey)
-      .catch((err: unknown) => logger.warn({ err }, 'file contents not deleted'));
+    const file = await getFileRepository().findById(id);
+    if (!file) return next(notFound(id));
+    // Bytes first, then the row. If the store cannot remove them the error goes to
+    // the person and the file stays listed, so they can try again; 204 always means
+    // gone. Removing the bytes again is safe.
+    await getStorage().delete(file.storageKey);
+    await getFileRepository().remove(id);
     res.status(204).end();
   }),
 );

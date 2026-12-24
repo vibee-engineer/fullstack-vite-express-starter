@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { env } from '../../../env';
 import { LocalDiskDriver } from '../../storage';
 import {
   createBackup,
@@ -117,6 +118,25 @@ describe('createBackup', () => {
     const { runner } = recordingRunner();
     const info = await createBackup({ runner, storage, databaseUrl: DB_URL, prefix: 'db-dumps' });
     expect(info.key.startsWith('db-dumps/backup-')).toBe(true);
+  });
+
+  it.each([
+    ['db-dumps', 'db-dumps'],
+    ['/db-dumps/', 'db-dumps'],
+    ['./db-dumps', 'db-dumps'],
+    ['', 'backups'],
+    ['.', 'backups'],
+  ])('writes BACKUP_PREFIX=%j under %s/', async (setting, folder) => {
+    const before = env.BACKUP_PREFIX;
+    env.BACKUP_PREFIX = setting;
+    try {
+      const { runner } = recordingRunner();
+      const info = await createBackup({ runner, storage, databaseUrl: DB_URL });
+      expect(info.key.startsWith(`${folder}/backup-`)).toBe(true);
+      expect(await listBackups({ storage })).toEqual([info.key]);
+    } finally {
+      env.BACKUP_PREFIX = before;
+    }
   });
 });
 
