@@ -106,12 +106,12 @@ describe('/api/files while Founding.dev cannot serve', () => {
   });
 
   it('an upload fails out loud and no file is listed', async () => {
-    const before = (await getFileRepository().list({ limit: 100 })).total;
+    const before = (await getFileRepository().list({ ownerId: null }, { limit: 100 })).total;
     fake.plan(/^POST .*\/uploads$/, down);
     const res = await request(app).post('/api/files').attach('file', Buffer.from('x'), 'a.txt');
     expect(res.status).toBe(503);
     expect(res.body.error.code).toBe('files.unavailable');
-    expect((await getFileRepository().list({ limit: 100 })).total).toBe(before);
+    expect((await getFileRepository().list({ ownerId: null }, { limit: 100 })).total).toBe(before);
   });
 
   it('a download says try later, not "no longer available"', async () => {

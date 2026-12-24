@@ -23,10 +23,12 @@ import type { FileMeta } from '@shared/types';
 import { logger } from '../logger';
 import { asyncHandler } from '../middleware/async-handler';
 import { authRequired } from '../middleware/auth';
+import { ownerScope } from '../middleware/scope';
 import { uploadSingle } from '../middleware/upload';
 import { validate } from '../middleware/validate';
 import { getFileRepository, type StoredFile } from '../repositories/fileRepository';
 import { getStorage } from '../services/storage';
+import { withStorageRoom } from '../services/storage/quota';
 
 export const filesRouter = Router();
 
@@ -34,6 +36,8 @@ export const filesRouter = Router();
 // was enough to list, download, upload and delete every file. The guard sits on
 // the router (not the mount in routes/index.ts) so it holds wherever this
 // router is mounted. 401 UNAUTHENTICATED comes from `authRequired`.
+// Who sees which file is decided by ownerScope(req) in the repository: your own
+// files only; another user's id answers 404.
 filesRouter.use(authRequired);
 
 const notFound = (id: string) => ({
@@ -52,6 +56,15 @@ function toMeta(file: StoredFile): FileMeta {
     url: `/api/files/${file.id}`,
     createdAt: file.createdAt.toISOString(),
   };
+}
+
+/** Clean up after a save that failed. If that fails too, log which bytes are left. */
+async function deleteBlob(storageKey: string): Promise<void> {
+  await getStorage()
+    .delete(storageKey)
+    .catch((err: unknown) =>
+      logger.error({ err, storageKey }, 'file delete failed; its bytes are still in storage'),
+    );
 }
 
 /** Keep only a safe basename; strip any client-supplied path. Fallback: "file". */
@@ -82,25 +95,23 @@ filesRouter.post(
     const storageKey = `${randomUUID()}${ext}`;
     const contentType = file.mimetype || 'application/octet-stream';
 
-    let stored: StoredFile;
-    try {
-      await getStorage().save(storageKey, file.buffer, contentType, { filename });
-      stored = await getFileRepository().create({
-        filename,
-        contentType,
-        size: file.size,
-        storageKey,
-      });
-    } catch (err) {
-      // No row, so nobody can reach the bytes: don't leave them behind. A save that
-      // failed may still have stored them (only its reply got lost).
-      await getStorage()
-        .delete(storageKey)
-        .catch((cleanup: unknown) =>
-          logger.warn({ err: cleanup, storageKey }, 'file contents not deleted'),
-        );
-      throw err;
-    }
+    const scope = ownerScope(req);
+    const stored = await withStorageRoom(file.size, async () => {
+      try {
+        await getStorage().save(storageKey, file.buffer, contentType, { filename });
+        return await getFileRepository().create(scope, {
+          filename,
+          contentType,
+          size: file.size,
+          storageKey,
+        });
+      } catch (err) {
+        // No row, so nobody can reach the bytes: don't leave them behind. A save that
+        // failed may still have stored them (only its reply got lost).
+        await deleteBlob(storageKey);
+        throw err;
+      }
+    });
 
     res.status(201).json(toMeta(stored));
   }),
@@ -112,7 +123,10 @@ filesRouter.get(
   validate(PaginationQuerySchema, 'query'),
   asyncHandler(async (req, res) => {
     const { limit, cursor } = req.query as unknown as { limit: number; cursor?: string };
-    const { items, total, nextCursor } = await getFileRepository().list({ limit, cursor });
+    const { items, total, nextCursor } = await getFileRepository().list(ownerScope(req), {
+      limit,
+      cursor,
+    });
     res.json({ items: items.map(toMeta), total, nextCursor });
   }),
 );
@@ -123,7 +137,7 @@ filesRouter.get(
   validate(IdParamSchema, 'params'),
   asyncHandler(async (req, res, next) => {
     const { id } = req.params as { id: string };
-    const file = await getFileRepository().findById(id);
+    const file = await getFileRepository().findById(ownerScope(req), id);
     if (!file) return next(notFound(id));
     res.json(toMeta(file));
   }),
@@ -135,7 +149,7 @@ filesRouter.get(
   validate(IdParamSchema, 'params'),
   asyncHandler(async (req, res, next) => {
     const { id } = req.params as { id: string };
-    const file = await getFileRepository().findById(id);
+    const file = await getFileRepository().findById(ownerScope(req), id);
     if (!file) return next(notFound(id));
 
     let stream;
@@ -176,19 +190,19 @@ filesRouter.get(
   }),
 );
 
-/** DELETE /api/files/:id → 204 | 404. Removes the row AND the blob. */
+/** DELETE /api/files/:id → 204 | 404. Removes the blob AND the row. */
 filesRouter.delete(
   '/:id',
   validate(IdParamSchema, 'params'),
   asyncHandler(async (req, res, next) => {
     const { id } = req.params as { id: string };
-    const file = await getFileRepository().findById(id);
+    const file = await getFileRepository().findById(ownerScope(req), id);
     if (!file) return next(notFound(id));
     // Bytes first, then the row. If the store cannot remove them the error goes to
     // the person and the file stays listed, so they can try again; 204 always means
     // gone. Removing the bytes again is safe.
     await getStorage().delete(file.storageKey);
-    await getFileRepository().remove(id);
+    await getFileRepository().remove(ownerScope(req), id);
     res.status(204).end();
   }),
 );
