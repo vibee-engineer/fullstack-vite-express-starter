@@ -14,6 +14,14 @@
  * resource that must never be shared (invoices, health records), require
  * `authRequired` on its router and drop the `ownerId: null` branch in
  * `visibleTo`.
+ *
+ * `private` (the second argument) is that rule for rows that belong to one
+ * person, such as uploaded files:
+ *
+ *   signed in as user U → U's rows only; an ownerless row does not exist for U
+ *   no user on request  → no owner filter. A router with `authRequired` never
+ *                         gets here without a user, so this is the app with no
+ *                         sign-in (guard removed), where everything is open.
  */
 
 import type { Request } from 'express';
@@ -28,14 +36,31 @@ export function ownerScope(req: Request): OwnerScope {
   return { ownerId: req.user?.id ?? null };
 }
 
+/** `shared`: ownerless rows are everyone's. `private`: every row is one person's. */
+export type Visibility = 'shared' | 'private';
+
+/** The `private` filter has the same shape for Prisma and Mongo. */
+export function visibleTo(scope: OwnerScope, visibility: 'private'): { ownerId?: string };
 /** Prisma `where` fragment: the rows `scope` may read or write. */
-export function visibleTo(scope: OwnerScope) {
+export function visibleTo(
+  scope: OwnerScope,
+): { OR: { ownerId: string | null }[] } | { ownerId: null };
+export function visibleTo(
+  scope: OwnerScope,
+  visibility: Visibility = 'shared',
+): { ownerId?: string | null; OR?: { ownerId: string | null }[] } {
+  if (visibility === 'private') return scope.ownerId ? { ownerId: scope.ownerId } : {};
   return scope.ownerId
     ? { OR: [{ ownerId: scope.ownerId }, { ownerId: null }] }
     : { ownerId: null };
 }
 
 /** Same rule for in-memory rows. */
-export function canSee(scope: OwnerScope, row: { ownerId: string | null }): boolean {
+export function canSee(
+  scope: OwnerScope,
+  row: { ownerId: string | null },
+  visibility: Visibility = 'shared',
+): boolean {
+  if (visibility === 'private') return scope.ownerId === null || row.ownerId === scope.ownerId;
   return row.ownerId === null || row.ownerId === scope.ownerId;
 }

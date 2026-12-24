@@ -25,8 +25,9 @@
 - `POST /api/tasks` — create. Body = `CreateTaskSchema`. Returns 201 + `TaskSchema`; `ownerId` is the signed-in user, or `null` when anonymous.
 - `PATCH /api/tasks/:id` — partial update. Body = `UpdateTaskSchema` (≥1 field). Returns `TaskSchema`, or 404 `TASK_NOT_FOUND`.
 - `DELETE /api/tasks/:id` — 204 with no body, or 404 `TASK_NOT_FOUND`.
-- `POST /api/files` — multipart form-data, field `file`. 201 `FileMeta`; 413 over `MAX_UPLOAD_BYTES`.
-- `GET /api/files` — `{ items, total, nextCursor }` (`limit`, `cursor`).
+- Every `/api/files` route needs a signed-in user (401 `UNAUTHENTICATED`). A file belongs to whoever uploaded it: you list, read and delete only your own, and another user's file (or one with no owner) answers 404 `FILE_NOT_FOUND`. In an app with no sign-in, where the router's `authRequired` line is removed, there is no user and every file is open to every visitor.
+- `POST /api/files` — multipart form-data, field `file`. 201 `FileMeta`; 413 `FILE_TOO_LARGE` over `MAX_UPLOAD_BYTES`; 413 `STORAGE_FULL` when all files together would pass `MAX_TOTAL_UPLOAD_BYTES` (default 500 MB).
+- `GET /api/files` — `{ items, total, nextCursor }` (`limit`, `cursor`), your files only.
 - `GET /api/files/:id/meta` — `FileMeta`, or 404.
 - `GET /api/files/:id` — the raw bytes. Images/PDF/text preview inline; HTML, SVG, XML and script types download as an attachment under a sandbox CSP.
 - `DELETE /api/files/:id` — 204, removes the row and the blob, or 404.

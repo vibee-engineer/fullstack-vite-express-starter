@@ -1,5 +1,7 @@
 /**
- * filesAuth.test.ts — /api/files needs a signed-in user.
+ * filesAuth.test.ts — /api/files needs a signed-in user, and each user sees
+ * only their own files. Everything here depends on the router's `authRequired`
+ * line, so an app with no sign-in drops this file together with that line.
  *
  * Before this, anyone who knew the app's address could list, download, upload
  * and delete every file. Each route is hit WITHOUT a session and must answer
@@ -11,32 +13,34 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import request from 'supertest';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { createApp } from '../../app';
 import { createMemoryAuthRepository, setAuthRepository } from '../../repositories/authRepository';
-import { createMemoryFileRepository, setFileRepository } from '../../repositories/fileRepository';
+import {
+  createMemoryFileRepository,
+  setFileRepository,
+  type FileRepository,
+} from '../../repositories/fileRepository';
 import { LocalDiskDriver, setStorage } from '../../services/storage';
 import { signedInAgent } from './signedInAgent';
 
 const app = createApp();
 let dir: string;
+let files: FileRepository;
 
-beforeAll(async () => {
+beforeEach(async () => {
   dir = await mkdtemp(path.join(tmpdir(), 'files-auth-'));
-});
-afterAll(async () => {
-  await rm(dir, { recursive: true, force: true });
-});
-beforeEach(() => {
+  files = createMemoryFileRepository();
   setAuthRepository(createMemoryAuthRepository());
-  setFileRepository(createMemoryFileRepository());
+  setFileRepository(files);
   setStorage(new LocalDiskDriver(dir));
 });
-afterEach(() => {
+afterEach(async () => {
   setAuthRepository(null);
   setFileRepository(null);
   setStorage(null);
+  await rm(dir, { recursive: true, force: true });
 });
 
 const expectUnauthenticated = (res: request.Response) => {
@@ -71,5 +75,54 @@ describe('/api/files without a session', () => {
   it('serves the same routes once signed in', async () => {
     const a = await signedInAgent(app);
     await a.get('/api/files').expect(200);
+  });
+});
+
+describe('/api/files between two signed-in users', () => {
+  async function twoUsers() {
+    const a = await signedInAgent(app, 'a@example.com');
+    const b = await signedInAgent(app, 'b@example.com');
+    const up = await a
+      .post('/api/files')
+      .attach('file', Buffer.from('a-secret'), 'a.txt')
+      .expect(201);
+    return { a, b, id: up.body.id as string };
+  }
+
+  const expectNotFound = (res: request.Response) => {
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe('FILE_NOT_FOUND');
+  };
+
+  it('lists only your own files', async () => {
+    const { a, b, id } = await twoUsers();
+    const mine = await a.get('/api/files').expect(200);
+    expect(mine.body.items.map((f: { id: string }) => f.id)).toEqual([id]);
+    const theirs = await b.get('/api/files').expect(200);
+    expect(theirs.body).toEqual({ items: [], total: 0, nextCursor: null });
+  });
+
+  it("404s another user's file on download, meta and delete, and keeps it", async () => {
+    const { a, b, id } = await twoUsers();
+    expectNotFound(await b.get(`/api/files/${id}`));
+    expectNotFound(await b.get(`/api/files/${id}/meta`));
+    expectNotFound(await b.delete(`/api/files/${id}`));
+    expect(await readdir(dir)).toHaveLength(1);
+    await a.get(`/api/files/${id}`).expect(200);
+    await a.delete(`/api/files/${id}`).expect(204);
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  it('hides a file with no owner from a signed-in user', async () => {
+    const a = await signedInAgent(app);
+    const orphan = await files.create(
+      { ownerId: null },
+      { filename: 'old.txt', contentType: 'text/plain', size: 3, storageKey: 'old.txt' },
+    );
+    expect((await a.get('/api/files').expect(200)).body.items).toEqual([]);
+    expectNotFound(await a.get(`/api/files/${orphan.id}`));
+    expectNotFound(await a.get(`/api/files/${orphan.id}/meta`));
+    expectNotFound(await a.delete(`/api/files/${orphan.id}`));
+    expect(await files.findById({ ownerId: null }, orphan.id)).not.toBeNull();
   });
 });

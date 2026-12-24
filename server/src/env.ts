@@ -53,6 +53,15 @@ const EnvSchema = z
       .int()
       .positive()
       .default(10 * 1024 * 1024),
+    /**
+     * Cap on all uploaded files together, in bytes. Default 500 MB: on local
+     * disk, uploads and the database share one disk. See services/storage/quota.ts.
+     */
+    MAX_TOTAL_UPLOAD_BYTES: z.coerce
+      .number()
+      .int()
+      .positive()
+      .default(500 * 1024 * 1024),
     /** S3 driver config — required only when STORAGE_DRIVER=s3. */
     S3_BUCKET: z.string().optional(),
     S3_REGION: z.string().optional(),
