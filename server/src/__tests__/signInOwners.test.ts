@@ -32,8 +32,8 @@ describe('sign-in owners', () => {
   });
 
   it('the sign-in settings are read only by env.ts', () => {
-    // Nothing can read them without importing the module.
-    expect(using(/(from|import\()\s*'[^']*config\/access'/)).toEqual(['env.ts']);
+    // Nothing can read them without importing the module, by name or whole.
+    expect(using(/(from|import|require)\s*\(?\s*'[^']*config\/access'/)).toEqual(['env.ts']);
   });
 
   it('every /api/files route names its guard', () => {
