@@ -2,6 +2,9 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
 
+/** Where `npm run dev` forwards server routes: the Express API. */
+const API_TARGET = process.env.VITE_API_PROXY ?? 'http://localhost:3001';
+
 export default defineConfig({
   plugins: [react()],
   resolve: {
@@ -52,10 +55,15 @@ export default defineConfig({
     hmr: {
       clientPort: Number(process.env.VITE_HMR_CLIENT_PORT ?? 8888),
     },
-    // `npm run dev` without nginx: forward /api to Express. Under compose nginx
+    // `npm run dev` without nginx: forward /api and /auth/google to Express. Under compose nginx
     // routes /api before it ever reaches Vite, so this is inert there.
     proxy: {
-      '/api': process.env.VITE_API_PROXY ?? 'http://localhost:3001',
+      '/api': API_TARGET,
+      // Google sign-in's browser steps (start, and the broker's return path). NOT the string
+      // shorthand: Vite turns that into changeOrigin: true, so Express would see Host
+      // localhost:3001 and build redirect_uri on it, which the broker refuses. Keep the
+      // browser's Host (and send X-Forwarded-*), as nginx does with $http_host.
+      '/auth/google': { target: API_TARGET, changeOrigin: false, xfwd: true },
     },
   },
   optimizeDeps: {

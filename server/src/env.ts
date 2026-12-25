@@ -42,6 +42,27 @@ const EnvSchema = z
      * only after email sends for real (see services/auth/emailVerification.ts).
      */
     AUTH_REQUIRE_VERIFIED_EMAIL: z.string().optional(),
+
+    // ── Continue with Google (see services/auth/googleSso.ts, googleLink.ts) ─
+    // Set by Founding Dev when the builder turns Google sign-in on. All three
+    // FDEV_AUTH_* unset = the Google button and routes stay off. Plain strings:
+    // a malformed value must not crash boot; googleSso.ts reports it instead.
+    /** The broker's origin (no path), e.g. https://api.foundingdev.com. */
+    FDEV_AUTH_URL: z.string().optional(),
+    /** This app's id at the broker. */
+    FDEV_AUTH_APP_ID: z.string().optional(),
+    /** This app's secret at the broker. Server-only; never sent to a browser. */
+    FDEV_AUTH_APP_SECRET: z.string().optional(),
+    /** The builder's Founding Dev account email: that person is this app's owner. */
+    FDEV_OWNER_EMAIL: z.string().optional(),
+    /** The builder's Google email when it differs from FDEV_OWNER_EMAIL: also owner. */
+    FDEV_OWNER_GOOGLE_EMAIL: z.string().optional(),
+    /**
+     * PREVIEW ONLY. A random secret (32 bytes) the platform puts in the preview env and
+     * never in a published app's. It switches on POST /auth/google/preview-test, which
+     * only a caller holding it (header X-Fdev-Preview-Test) can use. See previewTestToken().
+     */
+    FDEV_PREVIEW_TEST_TOKEN: z.string().optional(),
     // ── File uploads (see server/src/services/storage) ──────────────────────
     /** Where the local-disk storage driver writes. Default `./uploads`. */
     UPLOAD_DIR: z.string().default('uploads'),
@@ -160,4 +181,32 @@ export const isMongo = !skipDb && !isPostgres && Boolean(env.MONGO_URL);
 /** True when sign-in requires a confirmed email (AUTH_REQUIRE_VERIFIED_EMAIL). Read at call time. */
 export function requireVerifiedEmail(): boolean {
   return truthy.has(String(env.AUTH_REQUIRE_VERIFIED_EMAIL ?? '').toLowerCase());
+}
+
+/**
+ * True when Founding Dev has turned "Continue with Google" on for this app:
+ * all three FDEV_AUTH_* values are set. Any one missing = the Google button,
+ * routes and owner-from-env rule stay off. Read at call time.
+ */
+export function googleSignInEnabled(): boolean {
+  return Boolean(
+    env.FDEV_AUTH_URL?.trim() && env.FDEV_AUTH_APP_ID?.trim() && env.FDEV_AUTH_APP_SECRET?.trim(),
+  );
+}
+
+/** The header a caller of the preview test sign-in sends, with the token as its value. */
+export const PREVIEW_TEST_HEADER = 'x-fdev-preview-test';
+
+/** 32 random bytes are at least 43 characters in any common encoding; anything shorter is not a token. */
+const PREVIEW_TEST_TOKEN_MIN_LENGTH = 32;
+
+/**
+ * The preview test sign-in's secret, or `null` when it is off: unset, blank or too
+ * short to be a real token. The route exists only while this is non-null (and Google
+ * sign-in is on), so a published app, which never gets the variable, has no such route.
+ * Read at call time.
+ */
+export function previewTestToken(): string | null {
+  const token = env.FDEV_PREVIEW_TEST_TOKEN?.trim() ?? '';
+  return token.length >= PREVIEW_TEST_TOKEN_MIN_LENGTH ? token : null;
 }

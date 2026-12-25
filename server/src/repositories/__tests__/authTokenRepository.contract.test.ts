@@ -92,6 +92,58 @@ for (const impl of impls) {
       expect((await repo.findUserById(u.id))?.passwordHash).toBe('scrypt$cc$dd');
     });
 
+    it('setPasswordHash(null) removes the password; createUser accepts a passwordless user', async () => {
+      const u = await user();
+      await repo.setPasswordHash(u.id, null);
+      expect((await repo.findUserById(u.id))?.passwordHash).toBeNull();
+      const google = await repo.createUser({
+        email: `${unique('g')}@acme.com`,
+        name: null,
+        passwordHash: null,
+        role: 'staff',
+      });
+      expect((await repo.findUserById(google.id))?.passwordHash).toBeNull();
+    });
+
+    it('setRole changes only that user', async () => {
+      const a = await user();
+      const b = await user();
+      await repo.setRole(a.id, 'staff');
+      expect((await repo.findUserById(a.id))?.role).toBe('staff');
+      expect((await repo.findUserById(b.id))?.role).toBe('owner');
+    });
+
+    it('linkIdentity links once; findUserByIdentity finds that user by provider and subject only', async () => {
+      const u = await user();
+      const subject = unique('sub');
+      expect(await repo.findUserByIdentity('google', subject)).toBeNull();
+      expect(await repo.linkIdentity({ provider: 'google', subject, userId: u.id })).toBe(u.id);
+      expect(await repo.linkIdentity({ provider: 'google', subject, userId: u.id })).toBe(u.id);
+      expect((await repo.findUserByIdentity('google', subject))?.id).toBe(u.id);
+      expect(await repo.findUserByIdentity('google', unique('other'))).toBeNull();
+    });
+
+    it('linkIdentity never moves a link: a second user gets the first one back', async () => {
+      const first = await user();
+      const second = await user();
+      const subject = unique('sub');
+      await repo.linkIdentity({ provider: 'google', subject, userId: first.id });
+      expect(await repo.linkIdentity({ provider: 'google', subject, userId: second.id })).toBe(
+        first.id,
+      );
+      expect((await repo.findUserByIdentity('google', subject))?.id).toBe(first.id);
+    });
+
+    it('linkIdentity: concurrent links of one identity to different users store exactly one', async () => {
+      const users = await Promise.all([user(), user(), user()]);
+      const subject = unique('sub');
+      const results = await Promise.all(
+        users.map((u) => repo.linkIdentity({ provider: 'google', subject, userId: u.id })),
+      );
+      expect(new Set(results).size).toBe(1);
+      expect((await repo.findUserByIdentity('google', subject))?.id).toBe(results[0]);
+    });
+
     it("deleteSessionsForUser removes every session of that user and no one else's", async () => {
       const a = await user();
       const b = await user();
@@ -273,6 +325,23 @@ for (const impl of impls) {
       expect(await repo.consumeAuthToken(liveHash, 'email_verify', new Date())).toEqual({
         userId: u.id,
       });
+    });
+
+    it('getSetting is null until set; setSetting creates, then replaces; keys are independent', async () => {
+      const a = unique('setting_a');
+      const b = unique('setting_b');
+      expect(await repo.getSetting(a)).toBeNull();
+      await repo.setSetting(a, 'invite_only');
+      expect(await repo.getSetting(a)).toBe('invite_only');
+      await repo.setSetting(a, 'anyone');
+      expect(await repo.getSetting(a)).toBe('anyone');
+      expect(await repo.getSetting(b)).toBeNull();
+    });
+
+    it('setSetting is safe to race: 8 concurrent first writes leave one value, no error', async () => {
+      const key = unique('setting_race');
+      await Promise.all(Array.from({ length: 8 }, (_, i) => repo.setSetting(key, `v${i}`)));
+      expect(await repo.getSetting(key)).toMatch(/^v[0-7]$/);
     });
   });
 }

@@ -31,6 +31,8 @@ const MODULES = [
   '../mongoose/models/User.ts',
   '../mongoose/models/Session.ts',
   '../mongoose/models/AuthToken.ts',
+  '../mongoose/models/AuthIdentity.ts',
+  '../mongoose/models/AppSetting.ts',
   '../mongoose/models/File.ts',
 ];
 

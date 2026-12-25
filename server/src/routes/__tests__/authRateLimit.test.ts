@@ -48,7 +48,9 @@ describe('auth rate limit', () => {
         .send({ email: 'owner@example.com', password: 'password123' })
         .expect(200);
     }
-  });
+    // 16 real scrypt hashes take ~4.5 s alone, at the default 5 s limit; under the
+    // full parallel suite they need more. The limit is time, not correctness.
+  }, 20_000);
 
   it('a forged X-Forwarded-For prefix does not give the client a fresh bucket', async () => {
     // A proxy (nginx / Fly) APPENDS the real peer address, so the attacker

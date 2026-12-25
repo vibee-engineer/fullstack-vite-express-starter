@@ -59,6 +59,18 @@ export function readSessionCookie(cookieHeader: string | undefined): string | nu
 }
 
 /**
+ * True when the request reached the proxy over HTTPS (`X-Forwarded-Proto`, or a
+ * direct TLS socket). The one place that answers it: every cookie's `Secure`
+ * flag comes from here, never from NODE_ENV.
+ */
+export function isHttpsRequest(res: Response): boolean {
+  const fwd = res.req?.headers['x-forwarded-proto'];
+  const raw = Array.isArray(fwd) ? fwd[0] : fwd;
+  const proto = (String(raw ?? '').split(',')[0] ?? '').trim().toLowerCase();
+  return proto === 'https' || res.req?.secure === true;
+}
+
+/**
  * Session-cookie attributes, chosen from the REQUEST's forwarded protocol —
  * never from NODE_ENV.
  *
@@ -90,11 +102,7 @@ function sessionCookieOptions(res: Response): {
   path: '/';
   partitioned?: boolean;
 } {
-  const fwd = res.req?.headers['x-forwarded-proto'];
-  const raw = Array.isArray(fwd) ? fwd[0] : fwd;
-  const proto = (String(raw ?? '').split(',')[0] ?? '').trim().toLowerCase();
-  const isHttps = proto === 'https' || res.req?.secure === true;
-  return isHttps
+  return isHttpsRequest(res)
     ? { httpOnly: true, sameSite: 'none', secure: true, partitioned: true, path: '/' }
     : { httpOnly: true, sameSite: 'lax', secure: false, path: '/' };
 }

@@ -11,3 +11,4 @@ export {
   submitPasswordReset,
   takeFragmentToken,
 } from './passwordReset';
+export { GoogleSignIn } from './GoogleSignIn';
