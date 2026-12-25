@@ -9,6 +9,7 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { testAccess } from '../../test/access';
 import type { FileRepository } from '../fileRepository';
 
 const pgUrl = vi.hoisted(() => {
@@ -61,13 +62,21 @@ const stores: {
 for (const store of stores) {
   describe.skipIf(store.skip)(`FileRepository ownership (${store.name})`, () => {
     let repo: FileRepository;
-    const make = (scope: { ownerId: string | null }, name: string, size: number) =>
-      repo.create(scope, {
-        filename: name,
-        contentType: 'text/plain',
-        size,
-        storageKey: name,
-      });
+    const make = async (scope: { ownerId: string | null }, name: string, size: number) => {
+      // An ownerless row is what an app with no sign-in wrote.
+      const was = testAccess.mode;
+      if (scope.ownerId === null) testAccess.mode = 'none';
+      try {
+        return await repo.create(scope, {
+          filename: name,
+          contentType: 'text/plain',
+          size,
+          storageKey: name,
+        });
+      } finally {
+        testAccess.mode = was;
+      }
+    };
     const names = async (scope: { ownerId: string | null }) =>
       (await repo.list(scope, { limit: 50 })).items.map((f) => f.filename).sort();
 
@@ -75,6 +84,8 @@ for (const store of stores) {
       await store.open();
     });
     beforeEach(async () => {
+      testAccess.mode = 'server';
+      testAccess.downloads = 'signed-in';
       repo = await store.open();
     });
     afterAll(() => store.close());
@@ -121,12 +132,53 @@ for (const store of stores) {
       expect(await repo.findById(A, a.id)).toBeNull();
     });
 
-    it('with no user on the request every file is open', async () => {
+    it('with no sign-in, no user reaches ownerless files only', async () => {
       const a = await make(A, 'a', 1);
-      await make(NOBODY, 'n', 1);
-      expect(await names(NOBODY)).toEqual(['a', 'n']);
-      expect((await repo.findById(NOBODY, a.id))?.filename).toBe('a');
-      expect((await repo.remove(NOBODY, a.id))?.filename).toBe('a');
+      const n = await make(NOBODY, 'n', 1);
+      testAccess.mode = 'none';
+      for (const downloads of ['signed-in', 'anyone'] as const) {
+        testAccess.downloads = downloads;
+        expect(await names(NOBODY)).toEqual(['n']);
+        expect((await repo.list(NOBODY, { limit: 50 })).total).toBe(1);
+        expect(await repo.findById(NOBODY, a.id)).toBeNull();
+        expect(await repo.findForDownload(NOBODY, a.id)).toBeNull();
+        expect(await repo.remove(NOBODY, a.id)).toBeNull();
+        expect((await repo.findForDownload(NOBODY, n.id))?.filename).toBe('n');
+      }
+      expect((await repo.remove(NOBODY, n.id))?.filename).toBe('n');
+    });
+
+    it.each(['server', 'demo'] as const)(
+      "with sign-in ('%s'), no user is refused, even by an empty store",
+      async (mode) => {
+        testAccess.mode = mode;
+        const refused = { status: 401, code: 'UNAUTHENTICATED' };
+        const bad = 'not-an-id';
+        await expect(repo.list(NOBODY, { limit: 50 })).rejects.toMatchObject(refused);
+        await expect(repo.findById(NOBODY, bad)).rejects.toMatchObject(refused);
+        await expect(repo.findForDownload(NOBODY, bad)).rejects.toMatchObject(refused);
+        await expect(repo.remove(NOBODY, bad)).rejects.toMatchObject(refused);
+        await expect(
+          repo.create(NOBODY, {
+            filename: 'x',
+            contentType: 'text/plain',
+            size: 1,
+            storageKey: 'x',
+          }),
+        ).rejects.toMatchObject(refused);
+        expect(await repo.totalBytes()).toBe(0);
+      },
+    );
+
+    it('public downloads open the download read, and nothing else', async () => {
+      const a = await make(A, 'a', 1);
+      expect(await repo.findForDownload(B, a.id)).toBeNull();
+      testAccess.downloads = 'anyone';
+      expect((await repo.findForDownload(NOBODY, a.id))?.filename).toBe('a');
+      expect((await repo.findForDownload(B, a.id))?.filename).toBe('a');
+      expect(await repo.findById(B, a.id)).toBeNull();
+      expect(await repo.remove(B, a.id)).toBeNull();
+      await expect(repo.findById(NOBODY, a.id)).rejects.toMatchObject({ status: 401 });
     });
 
     it('totalBytes counts every owner, and 0 when empty', async () => {

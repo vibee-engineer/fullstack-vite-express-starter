@@ -21,6 +21,8 @@ export default defineConfig({
     // in mongoose/models/Task.ts therefore broke every request on the Mongo
     // stack while the suite stayed fully green.
     include: ['src/**/*.test.ts', 'mongoose/**/*.test.ts'],
+    // The sign-in setting under test: src/test/access.ts.
+    setupFiles: ['./src/test/setup.ts'],
     env: {
       NODE_ENV: 'test',
       SKIP_DB: '1',

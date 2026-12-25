@@ -19,12 +19,26 @@
  * person, such as uploaded files:
  *
  *   signed in as user U → U's rows only; an ownerless row does not exist for U
- *   no user on request  → no owner filter. A router with `authRequired` never
- *                         gets here without a user, so this is the app with no
- *                         sign-in (guard removed), where everything is open.
+ *   no user, no sign-in → ownerless rows only, and new rows have no owner
+ *   no user, sign-in on → 401: a route reached the data without its guard
+ *
+ * `download` is `private`, except that an app with public downloads
+ * (FILE_DOWNLOADS in shared/src/config/access.ts) finds any row by its id.
  */
 
 import type { Request } from 'express';
+
+import { downloadsArePublic, signInOn } from '../env';
+
+/** The 401 answer for a request that needs a signed-in user and has none. */
+export class UnauthenticatedError extends Error {
+  readonly status = 401;
+  readonly code = 'UNAUTHENTICATED';
+  constructor() {
+    super('Authentication required.');
+    this.name = 'UnauthenticatedError';
+  }
+}
 
 export interface OwnerScope {
   /** `null` = signed out. */
@@ -36,11 +50,20 @@ export function ownerScope(req: Request): OwnerScope {
   return { ownerId: req.user?.id ?? null };
 }
 
-/** `shared`: ownerless rows are everyone's. `private`: every row is one person's. */
-export type Visibility = 'shared' | 'private';
+/** Whose `private` rows `scope` works on: the user's, or the ownerless ones in an app with no sign-in. */
+export function privateOwner(scope: OwnerScope): string | null {
+  if (scope.ownerId === null && signInOn()) throw new UnauthenticatedError();
+  return scope.ownerId;
+}
 
-/** The `private` filter has the same shape for Prisma and Mongo. */
-export function visibleTo(scope: OwnerScope, visibility: 'private'): { ownerId?: string };
+/** `shared`: ownerless rows are everyone's. `private`: every row is one person's. */
+export type Visibility = 'shared' | 'private' | 'download';
+
+/** The `private` and `download` filters have the same shape for Prisma and Mongo. */
+export function visibleTo(
+  scope: OwnerScope,
+  visibility: 'private' | 'download',
+): { ownerId?: string | null };
 /** Prisma `where` fragment: the rows `scope` may read or write. */
 export function visibleTo(
   scope: OwnerScope,
@@ -49,18 +72,14 @@ export function visibleTo(
   scope: OwnerScope,
   visibility: Visibility = 'shared',
 ): { ownerId?: string | null; OR?: { ownerId: string | null }[] } {
-  if (visibility === 'private') return scope.ownerId ? { ownerId: scope.ownerId } : {};
+  if (visibility === 'download' && downloadsArePublic()) return {};
+  if (visibility !== 'shared') return { ownerId: privateOwner(scope) };
   return scope.ownerId
     ? { OR: [{ ownerId: scope.ownerId }, { ownerId: null }] }
     : { ownerId: null };
 }
 
-/** Same rule for in-memory rows. */
-export function canSee(
-  scope: OwnerScope,
-  row: { ownerId: string | null },
-  visibility: Visibility = 'shared',
-): boolean {
-  if (visibility === 'private') return scope.ownerId === null || row.ownerId === scope.ownerId;
+/** The `shared` rule for in-memory rows. */
+export function canSee(scope: OwnerScope, row: { ownerId: string | null }): boolean {
   return row.ownerId === null || row.ownerId === scope.ownerId;
 }

@@ -11,7 +11,8 @@
  */
 
 import type { AuthUser, Login, Register } from '@shared/types';
-import { requireVerifiedEmail } from '../../env';
+import { requireVerifiedEmail, signInOn } from '../../env';
+import { logger } from '../../logger';
 import {
   EmailTakenError,
   getAuthRepository,
@@ -28,6 +29,26 @@ export class EmailNotVerifiedError extends Error {
     super('EMAIL_NOT_VERIFIED');
     this.name = 'EmailNotVerifiedError';
   }
+}
+
+/** Thrown when someone tries to sign in or up in an app that has no sign-in. */
+export class SignInOffError extends Error {
+  readonly status = 403;
+  readonly code = 'SIGN_IN_OFF';
+  constructor() {
+    super('Sign-in is not turned on for this app.');
+    this.name = 'SignInOffError';
+  }
+}
+
+/**
+ * May a session start in this app? Call it FIRST in anything that would start
+ * one, so a refusal writes nothing, mails nothing and tells nothing apart.
+ */
+export function assertSignInOn(): void {
+  if (signInOn()) return;
+  logger.warn("sign-in refused: AUTH_MODE is 'none' in shared/src/config/access.ts");
+  throw new SignInOffError();
 }
 
 /** How long a session lives. 30 days — long enough that owners rarely re-login. */
@@ -57,6 +78,7 @@ function repo(): AuthRepository {
 
 /** Create a session row for a user. Shared with passwordReset.ts, which starts a fresh session after a reset. */
 export async function issueSession(user: StoredUser): Promise<SessionResult> {
+  assertSignInOn();
   const token = newSessionToken();
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
   await repo().createSession({ token, userId: user.id, expiresAt });
@@ -72,6 +94,8 @@ export async function issueSession(user: StoredUser): Promise<SessionResult> {
  * duplicate email.
  */
 export async function register(input: Register): Promise<SessionResult> {
+  // Before any write: with AUTH_REQUIRE_VERIFIED_EMAIL on, this path never reaches issueSession.
+  assertSignInOn();
   const email = normalizeEmail(input.email);
   const existing = await repo().findUserByEmail(email);
   if (existing) throw new EmailTakenError();
@@ -109,6 +133,8 @@ export async function register(input: Register): Promise<SessionResult> {
  * when AUTH_REQUIRE_VERIFIED_EMAIL is on (off by default).
  */
 export async function login(input: Login): Promise<SessionResult | null> {
+  // Before the password check: a right and a wrong password must answer the same.
+  assertSignInOn();
   const email = normalizeEmail(input.email);
   const user = await repo().findUserByEmail(email);
   // Verify even when the user is missing? Not worth the timing-oracle defense
@@ -126,6 +152,10 @@ export async function login(input: Login): Promise<SessionResult | null> {
 /**
  * Resolve the user behind a session token, or `null` if the token is unknown
  * or expired. An expired session is deleted as a side effect (lazy sweep).
+ *
+ * In an app with no sign-in no token is anybody, also one from an earlier time.
+ * The database is still asked first, so a dead database stays an error (health
+ * checks rely on that) and never looks like "signed out".
  */
 export async function verifySession(token: string): Promise<AuthUser | null> {
   if (!token) return null;
@@ -135,7 +165,7 @@ export async function verifySession(token: string): Promise<AuthUser | null> {
     await repo().deleteSession(token);
     return null;
   }
-  return toAuthUser(found.user);
+  return signInOn() ? toAuthUser(found.user) : null;
 }
 
 /** Revoke a session. Idempotent — logging out an unknown token is a no-op. */

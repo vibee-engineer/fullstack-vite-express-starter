@@ -21,7 +21,7 @@ import type { FileMeta } from '@shared/types';
 
 import { logger } from '../logger';
 import { asyncHandler } from '../middleware/async-handler';
-import { authRequired } from '../middleware/auth';
+import { downloadAccess, filesAccess } from '../middleware/auth';
 import { ownerScope } from '../middleware/scope';
 import { uploadSingle } from '../middleware/upload';
 import { validate } from '../middleware/validate';
@@ -31,13 +31,12 @@ import { withStorageRoom } from '../services/storage/quota';
 
 export const filesRouter = Router();
 
-// Every file route needs a signed-in user. Without this the app's own address
-// was enough to list, download, upload and delete every file. The guard sits on
-// the router (not the mount in routes/index.ts) so it holds wherever this
-// router is mounted. 401 UNAUTHENTICATED comes from `authRequired`.
+// Every file route names its guard: `filesAccess`, or `downloadAccess` for the
+// download. Both follow the app's sign-in setting (shared/src/config/access.ts),
+// so never remove them: change the setting. They sit here (not on the mount in
+// routes/index.ts) so they hold wherever this router is mounted.
 // Who sees which file is decided by ownerScope(req) in the repository: your own
-// files only; another user's id answers 404.
-filesRouter.use(authRequired);
+// files only; another user's id answers 404. No sign-in: ownerless files only.
 
 const notFound = (id: string) => ({
   status: 404,
@@ -78,6 +77,7 @@ function sanitizeFilename(original: string): string {
 /** POST /api/files (multipart form-data, field `file`) → 201 FileMeta */
 filesRouter.post(
   '/',
+  filesAccess,
   uploadSingle('file'),
   asyncHandler(async (req, res, next) => {
     const file = req.file;
@@ -118,6 +118,7 @@ filesRouter.post(
 /** GET /api/files?limit=50&cursor= → { items, total, nextCursor } */
 filesRouter.get(
   '/',
+  filesAccess,
   validate(PaginationQuerySchema, 'query'),
   asyncHandler(async (req, res) => {
     const { limit, cursor } = req.query as unknown as { limit: number; cursor?: string };
@@ -132,6 +133,7 @@ filesRouter.get(
 /** GET /api/files/:id/meta → FileMeta | 404 */
 filesRouter.get(
   '/:id/meta',
+  filesAccess,
   validate(IdParamSchema, 'params'),
   asyncHandler(async (req, res, next) => {
     const { id } = req.params as { id: string };
@@ -144,10 +146,11 @@ filesRouter.get(
 /** GET /api/files/:id → the raw bytes (streamed) | 404 */
 filesRouter.get(
   '/:id',
+  downloadAccess,
   validate(IdParamSchema, 'params'),
   asyncHandler(async (req, res, next) => {
     const { id } = req.params as { id: string };
-    const file = await getFileRepository().findById(ownerScope(req), id);
+    const file = await getFileRepository().findForDownload(ownerScope(req), id);
     if (!file) return next(notFound(id));
 
     let stream;
@@ -187,6 +190,7 @@ filesRouter.get(
 /** DELETE /api/files/:id → 204 | 404. Removes the row AND the blob. */
 filesRouter.delete(
   '/:id',
+  filesAccess,
   validate(IdParamSchema, 'params'),
   asyncHandler(async (req, res, next) => {
     const { id } = req.params as { id: string };

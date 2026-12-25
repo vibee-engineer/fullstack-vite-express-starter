@@ -29,7 +29,7 @@ import { logger } from '../../logger';
 import { getAuthRepository } from '../../repositories/authRepository';
 import { sendEmailBounded } from '../email';
 import { passwordChangedEmail, passwordResetEmail } from '../email/templates';
-import { issueSession, normalizeEmail, type SessionResult } from './index';
+import { assertSignInOn, issueSession, normalizeEmail, type SessionResult } from './index';
 import { publicBaseUrl } from './appUrl';
 import { hashPassword } from './password';
 import { consumeAuthToken, issueAuthToken, TOKEN_TTL_MS } from './tokens';
@@ -37,8 +37,12 @@ import { consumeAuthToken, issueAuthToken, TOKEN_TTL_MS } from './tokens';
 /** Path of the page that reads the token from the #fragment. */
 export const RESET_PAGE_PATH = '/reset-password';
 
-/** Mail a reset link to `email` if an account has it. Never throws, never reveals whether it did. */
+/**
+ * Mail a reset link to `email` if an account has it. Never reveals whether it
+ * did. Throws only `SignInOffError`, before the address is looked at.
+ */
 export async function requestPasswordReset(email: string): Promise<void> {
+  assertSignInOn();
   try {
     const user = await getAuthRepository().findUserByEmail(normalizeEmail(email));
     if (!user) return;
@@ -68,6 +72,8 @@ export async function requestPasswordReset(email: string): Promise<void> {
 
 /** Spend the token and set the password. `null` when the link is unknown, used or expired. */
 export async function resetPassword(input: ResetPassword): Promise<SessionResult | null> {
+  // Before the one-time link is spent: a refused reset leaves link and password as they were.
+  assertSignInOn();
   const userId = await consumeAuthToken(input.token, 'password_reset');
   if (!userId) return null;
   const repo = getAuthRepository();

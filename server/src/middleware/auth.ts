@@ -16,8 +16,9 @@
 import type { RequestHandler, Response } from 'express';
 import type { AuthUser, UserRole } from '@shared/types';
 
-import { env } from '../env';
+import { downloadsArePublic, env, signInOn } from '../env';
 import { SESSION_TTL_MS, verifySession } from '../services/auth';
+import { UnauthenticatedError } from './scope';
 
 /** The cookie the session token rides in. httpOnly, so JS can't read it. */
 export const SESSION_COOKIE = 'session';
@@ -147,11 +148,17 @@ export const authRequired: RequestHandler = async (req, _res, next) => {
   } catch (err) {
     return next(err);
   }
-  if (!req.user) {
-    return next({ status: 401, message: 'Authentication required.', code: 'UNAUTHENTICATED' });
-  }
+  if (!req.user) return next(new UnauthenticatedError());
   next();
 };
+
+/** Guard for /api/files: a session when the app has sign-in, open when it has none. */
+export const filesAccess: RequestHandler = (req, res, next) =>
+  signInOn() ? authRequired(req, res, next) : next();
+
+/** Guard for a file download: `filesAccess`, unless downloads are public. */
+export const downloadAccess: RequestHandler = (req, res, next) =>
+  downloadsArePublic() ? next() : filesAccess(req, res, next);
 
 /**
  * Gate: require the authenticated user to hold one of `roles`. Returns 401
@@ -160,9 +167,7 @@ export const authRequired: RequestHandler = async (req, _res, next) => {
  */
 export function requireRole(...roles: UserRole[]): RequestHandler {
   return (req, _res, next) => {
-    if (!req.user) {
-      return next({ status: 401, message: 'Authentication required.', code: 'UNAUTHENTICATED' });
-    }
+    if (!req.user) return next(new UnauthenticatedError());
     if (!roles.includes(req.user.role)) {
       return next({ status: 403, message: 'You do not have access to this.', code: 'FORBIDDEN' });
     }
