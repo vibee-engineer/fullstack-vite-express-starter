@@ -1,7 +1,7 @@
 /**
  * filesAuth.test.ts — /api/files needs a signed-in user, and each user sees
- * only their own files. Everything here depends on the router's `authRequired`
- * line, so an app with no sign-in drops this file together with that line.
+ * only their own files. The tests run with the sign-in setting on (the test
+ * setup sets it); an app with no sign-in is signInModes.test.ts.
  *
  * Before this, anyone who knew the app's address could list, download, upload
  * and delete every file. Each route is hit WITHOUT a session and must answer
@@ -23,6 +23,7 @@ import {
   type FileRepository,
 } from '../../repositories/fileRepository';
 import { LocalDiskDriver, setStorage } from '../../services/storage';
+import { testAccess } from '../../test/access';
 import { signedInAgent } from './signedInAgent';
 
 const app = createApp();
@@ -37,6 +38,7 @@ beforeEach(async () => {
   setStorage(new LocalDiskDriver(dir));
 });
 afterEach(async () => {
+  testAccess.mode = 'server';
   setAuthRepository(null);
   setFileRepository(null);
   setStorage(null);
@@ -114,15 +116,19 @@ describe('/api/files between two signed-in users', () => {
   });
 
   it('hides a file with no owner from a signed-in user', async () => {
-    const a = await signedInAgent(app);
+    // A file from the time the app had no sign-in: only that app can write one.
+    testAccess.mode = 'none';
     const orphan = await files.create(
       { ownerId: null },
       { filename: 'old.txt', contentType: 'text/plain', size: 3, storageKey: 'old.txt' },
     );
+    testAccess.mode = 'server';
+    const a = await signedInAgent(app);
     expect((await a.get('/api/files').expect(200)).body.items).toEqual([]);
     expectNotFound(await a.get(`/api/files/${orphan.id}`));
     expectNotFound(await a.get(`/api/files/${orphan.id}/meta`));
     expectNotFound(await a.delete(`/api/files/${orphan.id}`));
+    testAccess.mode = 'none';
     expect(await files.findById({ ownerId: null }, orphan.id)).not.toBeNull();
   });
 });

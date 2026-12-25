@@ -15,7 +15,7 @@
  */
 
 import { isMongo, isPostgres } from '../env';
-import { canSee, visibleTo, type OwnerScope } from '../middleware/scope';
+import { privateOwner, visibleTo, type OwnerScope } from '../middleware/scope';
 import { isObjectId } from './taskRepository';
 
 /** A file row including the internal storage key. */
@@ -41,6 +41,8 @@ export interface FileRepository {
   /** Created as the scope's owner. */
   create(scope: OwnerScope, input: NewFile): Promise<StoredFile>;
   findById(scope: OwnerScope, id: string): Promise<StoredFile | null>;
+  /** The read behind a download: `findById`, unless downloads are public (middleware/scope.ts). */
+  findForDownload(scope: OwnerScope, id: string): Promise<StoredFile | null>;
   /** Newest first. `total` ignores `limit`. */
   list(
     scope: OwnerScope,
@@ -69,18 +71,22 @@ export function createPrismaFileRepository(): FileRepository {
     createdAt: Date;
   }): StoredFile => ({ ...row });
 
+  const find = async (scope: OwnerScope, id: string, visibility: 'private' | 'download') => {
+    const prisma = await db();
+    const row = await prisma.file.findFirst({ where: { id, ...visibleTo(scope, visibility) } });
+    return row ? toFile(row) : null;
+  };
+
   return {
     async create(scope, input) {
+      const ownerId = privateOwner(scope);
       const prisma = await db();
-      const row = await prisma.file.create({ data: { ...input, ownerId: scope.ownerId } });
+      const row = await prisma.file.create({ data: { ...input, ownerId } });
       return toFile(row);
     },
 
-    async findById(scope, id) {
-      const prisma = await db();
-      const row = await prisma.file.findFirst({ where: { id, ...visibleTo(scope, 'private') } });
-      return row ? toFile(row) : null;
-    },
+    findById: (scope, id) => find(scope, id, 'private'),
+    findForDownload: (scope, id) => find(scope, id, 'download'),
 
     async list(scope, { limit, cursor }) {
       const prisma = await db();
@@ -151,19 +157,25 @@ export function createMongooseFileRepository(): FileRepository {
     createdAt: doc.createdAt,
   });
 
+  const find = async (scope: OwnerScope, id: string, visibility: 'private' | 'download') => {
+    // The scope first: with sign-in on, no user is a 401 whatever the id looks like.
+    const visible = visibleTo(scope, visibility);
+    if (!isObjectId(id)) return null;
+    const File = await model();
+    const doc = await File.findOne({ _id: id, ...visible }).exec();
+    return doc ? fromDoc(doc) : null;
+  };
+
   return {
     async create(scope, input) {
+      const ownerId = privateOwner(scope);
       const File = await model();
-      const doc = await File.create({ ...input, ownerId: scope.ownerId });
+      const doc = await File.create({ ...input, ownerId });
       return fromDoc(doc);
     },
 
-    async findById(scope, id) {
-      if (!isObjectId(id)) return null;
-      const File = await model();
-      const doc = await File.findOne({ _id: id, ...visibleTo(scope, 'private') }).exec();
-      return doc ? fromDoc(doc) : null;
-    },
+    findById: (scope, id) => find(scope, id, 'private'),
+    findForDownload: (scope, id) => find(scope, id, 'download'),
 
     async list(scope, { limit, cursor }) {
       const File = await model();
@@ -193,9 +205,10 @@ export function createMongooseFileRepository(): FileRepository {
     },
 
     async remove(scope, id) {
+      const visible = visibleTo(scope, 'private');
       if (!isObjectId(id)) return null;
       const File = await model();
-      const doc = await File.findOneAndDelete({ _id: id, ...visibleTo(scope, 'private') }).exec();
+      const doc = await File.findOneAndDelete({ _id: id, ...visible }).exec();
       return doc ? fromDoc(doc) : null;
     },
 
@@ -218,26 +231,35 @@ export function createMemoryFileRepository(): FileRepository {
   let counter = 0;
   const nextId = () => `mem_file_${++counter}_${Date.now().toString(36)}`;
 
+  /** `visibleTo`'s answer as a row test: no `ownerId` in it means every row. */
+  const matcher = (scope: OwnerScope, visibility: 'private' | 'download') => {
+    const { ownerId } = visibleTo(scope, visibility);
+    return (row: StoredFile) => ownerId === undefined || row.ownerId === ownerId;
+  };
+  const find = async (scope: OwnerScope, id: string, visibility: 'private' | 'download') => {
+    const visible = matcher(scope, visibility);
+    const row = rows.get(id);
+    return row && visible(row) ? row : null;
+  };
+
   return {
     async create(scope, input) {
       const file: StoredFile = {
         id: nextId(),
         createdAt: new Date(),
         ...input,
-        ownerId: scope.ownerId,
+        ownerId: privateOwner(scope),
       };
       rows.set(file.id, file);
       return file;
     },
 
-    async findById(scope, id) {
-      const row = rows.get(id);
-      return row && canSee(scope, row, 'private') ? row : null;
-    },
+    findById: (scope, id) => find(scope, id, 'private'),
+    findForDownload: (scope, id) => find(scope, id, 'download'),
 
     async list(scope, { limit, cursor }) {
       const sorted = [...rows.values()]
-        .filter((f) => canSee(scope, f, 'private'))
+        .filter(matcher(scope, 'private'))
         .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : -1));
       const start = cursor ? sorted.findIndex((f) => f.id === cursor) + 1 : 0;
       const page = sorted.slice(start, start + limit);
@@ -246,8 +268,8 @@ export function createMemoryFileRepository(): FileRepository {
     },
 
     async remove(scope, id) {
-      const row = rows.get(id);
-      if (!row || !canSee(scope, row, 'private')) return null;
+      const row = await find(scope, id, 'private');
+      if (!row) return null;
       rows.delete(id);
       return row;
     },

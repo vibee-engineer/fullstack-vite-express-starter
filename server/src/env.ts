@@ -4,6 +4,7 @@
  * of a mystery undefined-crash 30 seconds later.
  */
 import { z } from 'zod';
+import { AUTH_MODE, FILE_DOWNLOADS } from '@shared/config/access';
 
 /** `SKIP_DB` is a string in the environment; treat only these as "on". */
 const truthy = new Set(['1', 'true', 'yes', 'on']);
@@ -156,6 +157,22 @@ export const skipDb = skipDbRequested(env);
 export const isPostgres = !skipDb && Boolean(env.DATABASE_URL);
 /** True when Mongo (Mongoose) is the active DB. */
 export const isMongo = !skipDb && !isPostgres && Boolean(env.MONGO_URL);
+
+/**
+ * True when this app has sign-in. The one server-side reader of `AUTH_MODE`
+ * (shared/src/config/access.ts). Read at call time.
+ */
+export function signInOn(): boolean {
+  return AUTH_MODE !== 'none';
+}
+
+/**
+ * True when a file may be downloaded by anyone who has its link. Only an app with
+ * sign-in can say so; without sign-in, files that have an owner stay closed.
+ */
+export function downloadsArePublic(): boolean {
+  return signInOn() && FILE_DOWNLOADS === 'anyone';
+}
 
 /** True when sign-in requires a confirmed email (AUTH_REQUIRE_VERIFIED_EMAIL). Read at call time. */
 export function requireVerifiedEmail(): boolean {

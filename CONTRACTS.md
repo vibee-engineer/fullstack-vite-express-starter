@@ -25,7 +25,16 @@
 - `POST /api/tasks` — create. Body = `CreateTaskSchema`. Returns 201 + `TaskSchema`; `ownerId` is the signed-in user, or `null` when anonymous.
 - `PATCH /api/tasks/:id` — partial update. Body = `UpdateTaskSchema` (≥1 field). Returns `TaskSchema`, or 404 `TASK_NOT_FOUND`.
 - `DELETE /api/tasks/:id` — 204 with no body, or 404 `TASK_NOT_FOUND`.
-- Every `/api/files` route needs a signed-in user (401 `UNAUTHENTICATED`). A file belongs to whoever uploaded it: you list, read and delete only your own, and another user's file (or one with no owner) answers 404 `FILE_NOT_FOUND`. In an app with no sign-in, where the router's `authRequired` line is removed, there is no user and every file is open to every visitor.
+- **Sign-in setting** (`shared/src/config/access.ts`, read by client and server). Before choosing a value of `AUTH_MODE` or `FILE_DOWNLOADS`, check that the app has a real sign-in: a screen where a person can sign in, and an account they can sign in with. Change the setting; never remove a guard from a route.
+
+  | `AUTH_MODE`                    | register, login, forgot-password, reset-password | `/api/files` list, upload, details, delete | download                                                   |
+  | ------------------------------ | ------------------------------------------------ | ------------------------------------------ | ---------------------------------------------------------- |
+  | `'none'`                       | 403 `SIGN_IN_OFF`                                | open, files with no owner only             | open, files with no owner only                             |
+  | `'demo'`, `'server'` (default) | work                                             | signed in, else 401                        | signed in, else 401; open with `FILE_DOWNLOADS = 'anyone'` |
+
+- **`SIGN_IN_OFF`** (403, "Sign-in is not turned on for this app.") is answered before anything is written, mailed or checked. In `'none'` no session is anybody, so `GET /api/auth/me` is 401, also for a session made earlier.
+- Every `/api/files` route in an app with sign-in needs a signed-in user (401 `UNAUTHENTICATED`; the download is the one exception, with `FILE_DOWNLOADS = 'anyone'`). A file belongs to whoever uploaded it: you list, read and delete only your own, and another user's file (or one with no owner) answers 404 `FILE_NOT_FOUND`. In `'none'` there is no user: files uploaded then have no owner and are open to every visitor, and a file that has an owner answers 404.
+- `FILE_DOWNLOADS` is `'signed-in'` (default) or `'anyone'`. `'anyone'` lets whoever has a file's link download it; choose it only when the owner of the app asked for public files.
 - `POST /api/files` — multipart form-data, field `file`. 201 `FileMeta`; 413 `FILE_TOO_LARGE` over `MAX_UPLOAD_BYTES`; 413 `STORAGE_FULL` when all files together would pass `MAX_TOTAL_UPLOAD_BYTES` (default 500 MB).
 - `GET /api/files` — `{ items, total, nextCursor }` (`limit`, `cursor`), your files only.
 - `GET /api/files/:id/meta` — `FileMeta`, or 404.

@@ -1,9 +1,8 @@
 /**
- * filesNoSignIn.test.ts — /api/files in an app with no sign-in.
+ * filesNoSignIn.test.ts — /api/files in an app with no sign-in (AUTH_MODE 'none').
  *
- * Such an app removes the router's `authRequired` line; here the guard is
- * replaced by a pass-through, which leaves the same request: no user on it.
- * Every visitor can upload, list, read and delete.
+ * The real guards run. Every visitor can upload, list, read and delete the
+ * files that have no owner. signInModes.test.ts covers files that have one.
  */
 
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -11,26 +10,24 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createApp } from '../../app';
 import { createMemoryFileRepository, setFileRepository } from '../../repositories/fileRepository';
 import { LocalDiskDriver, setStorage } from '../../services/storage';
-
-vi.mock('../../middleware/auth', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../middleware/auth')>()),
-  authRequired: (_req: unknown, _res: unknown, next: () => void) => next(),
-}));
+import { testAccess } from '../../test/access';
 
 const app = createApp();
 let dir: string;
 
 beforeAll(async () => {
+  testAccess.mode = 'none';
   dir = await mkdtemp(path.join(tmpdir(), 'files-open-'));
   setFileRepository(createMemoryFileRepository());
   setStorage(new LocalDiskDriver(dir));
 });
 afterAll(async () => {
+  testAccess.mode = 'server';
   setFileRepository(null);
   setStorage(null);
   await rm(dir, { recursive: true, force: true });
