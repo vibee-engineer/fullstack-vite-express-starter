@@ -12,6 +12,8 @@ import mongoose, { type Model } from 'mongoose';
 const { Schema, model, models } = mongoose;
 
 export interface FileDoc {
+  /** A random UUID the repository passes in: the id opens the file, so it must not be guessable. */
+  _id: string;
   filename: string;
   contentType: string;
   size: number;
@@ -22,6 +24,7 @@ export interface FileDoc {
 
 const FileMongooseSchema = new Schema<FileDoc>(
   {
+    _id: { type: String, required: true },
     filename: { type: String, required: true },
     contentType: { type: String, required: true },
     size: { type: Number, required: true },

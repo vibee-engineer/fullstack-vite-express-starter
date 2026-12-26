@@ -36,7 +36,8 @@ export const filesRouter = Router();
 // so never remove them: change the setting. They sit here (not on the mount in
 // routes/index.ts) so they hold wherever this router is mounted.
 // Who sees which file is decided by ownerScope(req) in the repository: your own
-// files only; another user's id answers 404. No sign-in: ownerless files only.
+// files only; another owner's id answers 404. No sign-in: the files of your own
+// browser, and anyone with a file's address can open it (middleware/scope.ts).
 
 const notFound = (id: string) => ({
   status: 404,
@@ -166,6 +167,8 @@ filesRouter.get(
     }
 
     res.setHeader('Content-Type', file.contentType);
+    // Who may open this depends on the request: no shared cache may keep it.
+    res.setHeader('Cache-Control', 'private');
     res.setHeader('Content-Length', String(file.size));
     // `inline` so browsers preview images/pdfs. filename= must be Latin-1
     // (setHeader throws ERR_INVALID_CHAR otherwise); the real name rides in

@@ -16,6 +16,7 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { createApp } from '../../app';
+import { appFiles } from '../../middleware/scope';
 import { createMemoryAuthRepository, setAuthRepository } from '../../repositories/authRepository';
 import {
   createMemoryFileRepository,
@@ -116,19 +117,18 @@ describe('/api/files between two signed-in users', () => {
   });
 
   it('hides a file with no owner from a signed-in user', async () => {
-    // A file from the time the app had no sign-in: only that app can write one.
-    testAccess.mode = 'none';
-    const orphan = await files.create(
-      { ownerId: null },
-      { filename: 'old.txt', contentType: 'text/plain', size: 3, storageKey: 'old.txt' },
-    );
-    testAccess.mode = 'server';
+    // A file with no owner: the app's own code wrote it.
+    const orphan = await files.create(appFiles, {
+      filename: 'old.txt',
+      contentType: 'text/plain',
+      size: 3,
+      storageKey: 'old.txt',
+    });
     const a = await signedInAgent(app);
     expect((await a.get('/api/files').expect(200)).body.items).toEqual([]);
     expectNotFound(await a.get(`/api/files/${orphan.id}`));
     expectNotFound(await a.get(`/api/files/${orphan.id}/meta`));
     expectNotFound(await a.delete(`/api/files/${orphan.id}`));
-    testAccess.mode = 'none';
-    expect(await files.findById({ ownerId: null }, orphan.id)).not.toBeNull();
+    expect(await files.findById(appFiles, orphan.id)).not.toBeNull();
   });
 });

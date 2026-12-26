@@ -21,63 +21,29 @@ const mongoUrl = process.env.TEST_MONGO_URL;
 
 const repos = await import('../fileRepository');
 
+const { appFiles } = await import('../../middleware/scope');
+type OwnerScope = import('../../middleware/scope').OwnerScope;
+const { stores } = await import('../../test/stores');
+
 const A = { ownerId: 'user-a' };
 const B = { ownerId: 'user-b' };
+/** A request with no user and no file guard: only for the refusals. */
 const NOBODY = { ownerId: null };
+/** A browser with no user: it holds what `mint` handed it, the id `visitor:<key>`. */
+const browser = (key: string): OwnerScope => {
+  const ids: string[] = [];
+  return {
+    ownerId: null,
+    visitor: { ids, mint: () => (ids.push(`visitor:${key}`), `visitor:${key}`) },
+  };
+};
 
-const stores: {
-  name: string;
-  skip: boolean;
-  open: () => Promise<FileRepository>;
-  close: () => Promise<void>;
-}[] = [
-  {
-    name: 'memory',
-    skip: false,
-    open: async () => repos.createMemoryFileRepository(),
-    close: async () => {},
-  },
-  {
-    name: 'postgres',
-    skip: !pgUrl,
-    open: async () => {
-      await (await import('../../db/prisma')).prisma.file.deleteMany();
-      return repos.createPrismaFileRepository();
-    },
-    close: async () => (await import('../../db/prisma')).prisma.$disconnect(),
-  },
-  {
-    name: 'mongo',
-    skip: !mongoUrl,
-    open: async () => {
-      const mongoose = (await import('mongoose')).default;
-      if (mongoose.connection.readyState !== 1) await mongoose.connect(mongoUrl!);
-      await (await import('../../../mongoose/models/File')).File.deleteMany({});
-      return repos.createMongooseFileRepository();
-    },
-    close: async () => (await import('mongoose')).default.disconnect(),
-  },
-];
-
-for (const store of stores) {
+for (const store of stores(pgUrl)) {
   describe.skipIf(store.skip)(`FileRepository ownership (${store.name})`, () => {
     let repo: FileRepository;
-    const make = async (scope: { ownerId: string | null }, name: string, size: number) => {
-      // An ownerless row is what an app with no sign-in wrote.
-      const was = testAccess.mode;
-      if (scope.ownerId === null) testAccess.mode = 'none';
-      try {
-        return await repo.create(scope, {
-          filename: name,
-          contentType: 'text/plain',
-          size,
-          storageKey: name,
-        });
-      } finally {
-        testAccess.mode = was;
-      }
-    };
-    const names = async (scope: { ownerId: string | null }) =>
+    const make = (scope: OwnerScope, name: string, size: number) =>
+      repo.create(scope, { filename: name, contentType: 'text/plain', size, storageKey: name });
+    const names = async (scope: OwnerScope) =>
       (await repo.list(scope, { limit: 50 })).items.map((f) => f.filename).sort();
 
     beforeAll(async () => {
@@ -86,19 +52,19 @@ for (const store of stores) {
     beforeEach(async () => {
       testAccess.mode = 'server';
       testAccess.downloads = 'signed-in';
-      repo = await store.open();
+      repo = (await store.open()).files;
     });
     afterAll(() => store.close());
 
     it('records the uploader', async () => {
       expect((await make(A, 'a', 1)).ownerId).toBe('user-a');
-      expect((await make(NOBODY, 'n', 1)).ownerId).toBeNull();
+      expect((await make(appFiles, 'n', 1)).ownerId).toBeNull();
     });
 
     it('a signed-in user lists only their own files, with their own total', async () => {
       await make(A, 'a1', 1);
       await make(B, 'b1', 1);
-      await make(NOBODY, 'n1', 1);
+      await make(appFiles, 'n1', 1);
       await make(A, 'a2', 1);
       expect(await names(A)).toEqual(['a1', 'a2']);
       expect((await repo.list(A, { limit: 1 })).total).toBe(2);
@@ -122,7 +88,7 @@ for (const store of stores) {
 
     it("another user's or an ownerless file does not exist: no read, no delete", async () => {
       const a = await make(A, 'a', 1);
-      const orphan = await make(NOBODY, 'n', 1);
+      const orphan = await make(appFiles, 'n', 1);
       expect(await repo.findById(B, a.id)).toBeNull();
       expect(await repo.remove(B, a.id)).toBeNull();
       expect(await repo.findById(A, orphan.id)).toBeNull();
@@ -132,20 +98,44 @@ for (const store of stores) {
       expect(await repo.findById(A, a.id)).toBeNull();
     });
 
-    it('with no sign-in, no user reaches ownerless files only', async () => {
-      const a = await make(A, 'a', 1);
-      const n = await make(NOBODY, 'n', 1);
+    it('with no sign-in, a browser lists and removes its own files and opens any visitor file', async () => {
       testAccess.mode = 'none';
+      const one = browser('one');
+      const two = browser('two');
+      const a = await make(A, 'a', 1);
+      const n = await make(appFiles, 'n', 1);
+      const mine = await make(one, 'mine', 1);
+      const theirs = await make(two, 'theirs', 1);
+      expect(mine.ownerId).toBe('visitor:one');
       for (const downloads of ['signed-in', 'anyone'] as const) {
         testAccess.downloads = downloads;
-        expect(await names(NOBODY)).toEqual(['n']);
-        expect((await repo.list(NOBODY, { limit: 50 })).total).toBe(1);
-        expect(await repo.findById(NOBODY, a.id)).toBeNull();
-        expect(await repo.findForDownload(NOBODY, a.id)).toBeNull();
-        expect(await repo.remove(NOBODY, a.id)).toBeNull();
-        expect((await repo.findForDownload(NOBODY, n.id))?.filename).toBe('n');
+        expect(await names(one)).toEqual(['mine']);
+        expect((await repo.list(one, { limit: 50 })).total).toBe(1);
+        for (const id of [a.id, n.id, theirs.id]) {
+          expect(await repo.findById(one, id)).toBeNull();
+          expect(await repo.remove(one, id)).toBeNull();
+        }
+        expect(await repo.findForDownload(one, a.id)).toBeNull();
+        expect((await repo.findForDownload(one, n.id))?.filename).toBe('n');
+        expect((await repo.findForDownload(one, theirs.id))?.filename).toBe('theirs');
       }
-      expect((await repo.remove(NOBODY, n.id))?.filename).toBe('n');
+      expect((await repo.remove(one, mine.id))?.filename).toBe('mine');
+      expect((await repo.remove(appFiles, theirs.id))?.filename).toBe('theirs');
+    });
+
+    it('lists newest first and pages without skipping, whatever the ids are', async () => {
+      for (const n of ['1', '2', '3', '4', '5']) {
+        await make(A, n, 1);
+        await new Promise((done) => setTimeout(done, 5));
+      }
+      const seen: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await repo.list(A, { limit: 2, cursor });
+        seen.push(...page.items.map((f) => f.filename));
+        cursor = page.nextCursor ?? undefined;
+      } while (cursor);
+      expect(seen).toEqual(['5', '4', '3', '2', '1']);
     });
 
     it.each(['server', 'demo'] as const)(
@@ -185,7 +175,7 @@ for (const store of stores) {
       expect(await repo.totalBytes()).toBe(0);
       await make(A, 'a', 5);
       await make(B, 'b', 7);
-      await make(NOBODY, 'n', 11);
+      await make(appFiles, 'n', 11);
       expect(await repo.totalBytes()).toBe(23);
     });
   });

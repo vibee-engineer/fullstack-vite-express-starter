@@ -34,13 +34,14 @@ const pgUrl = vi.hoisted(() => {
 });
 
 const { createApp } = await import('../../app');
+const { appFiles } = await import('../../middleware/scope');
 const { env } = await import('../../env');
 const { attachUser } = await import('../../middleware/auth');
 const auth = await import('../../repositories/authRepository');
 const files = await import('../../repositories/fileRepository');
 const { stores } = await import('../../test/stores');
 const { setEmailSender } = await import('../../services/email');
-const { LocalDiskDriver, setStorage } = await import('../../services/storage');
+const { getStorage, LocalDiskDriver, setStorage } = await import('../../services/storage');
 
 const app = createApp();
 const PASSWORD = 'password123';
@@ -118,14 +119,14 @@ for (const store of stores(pgUrl)) {
       return agent;
     };
 
-    /** A file with an owner, a file without one, and three callers. Ends in `server`. */
+    /** A signed-in person's file, a visitor's file, and three callers. Ends in `server`. */
     const seed = async () => {
       const owner = await signedUp(OWNER);
       const other = await signedUp(OTHER);
       const anon = request.agent(app);
       const owned = (await upload(owner, 'private').expect(201)).body.id as string;
       testAccess.mode = 'none';
-      const open = (await upload(anon, 'ownerless').expect(201)).body.id as string;
+      const open = (await upload(anon, 'visitor').expect(201)).body.id as string;
       testAccess.mode = 'server';
       return { owner, other, anon, owned, open };
     };
@@ -190,18 +191,22 @@ for (const store of stores(pgUrl)) {
     }
 
     for (const downloads of ['signed-in', 'anyone'] as const) {
-      it(`'none' (downloads '${downloads}'): ownerless files only, also with a leftover session`, async () => {
-        const { owner, anon, owned, open } = await seed();
+      it(`'none' (downloads '${downloads}'): each browser its own files, also with a leftover session`, async () => {
+        const { owner, other, anon, owned, open } = await seed();
         testAccess.mode = 'none';
         testAccess.downloads = downloads;
 
-        for (const caller of [anon, owner]) {
-          expect(await listed(caller)).toEqual([open]);
+        for (const caller of [owner, other]) {
+          expect(await listed(caller)).toEqual([]);
           expect(await calls(caller, owned)).toEqual(ALL_404);
+          expect(await calls(caller, open)).toEqual({ meta: 404, download: 200, delete: 404 });
           await caller.get('/api/auth/me').expect(401);
         }
+        expect(await listed(anon)).toEqual([open]);
+        expect(await calls(anon, owned)).toEqual(ALL_404);
         const mine = (await upload(owner, 'leftover').expect(201)).body.id as string;
-        expect(await listed(anon)).toEqual([mine, open].sort());
+        expect(await listed(owner)).toEqual([mine]);
+        expect(await listed(anon)).toEqual([open]);
         expect(await calls(anon, open)).toEqual(ALL_OK);
 
         // Sign-in back on: the owner still has their own file.
@@ -329,7 +334,7 @@ for (const store of stores(pgUrl)) {
     });
 
     it('any order of mode change, sign-up, upload, delete, list and download', async () => {
-      const actor = fc.constantFrom('anon' as const, OWNER, OTHER);
+      const actor = fc.constantFrom('anonA' as const, 'anonB' as const, OWNER, OTHER);
       const op = fc.oneof(
         fc.record({
           do: fc.constant('mode' as const),
@@ -341,6 +346,8 @@ for (const store of stores(pgUrl)) {
           actor: fc.constantFrom(OWNER, OTHER),
         }),
         fc.record({ do: fc.constant('upload' as const), actor }),
+        // A row the app's own code wrote: it has no owner.
+        fc.record({ do: fc.constant('seed' as const) }),
         fc.record({ do: fc.constant('delete' as const), actor, file: fc.nat() }),
         fc.record({ do: fc.constant('download' as const), actor, file: fc.nat() }),
         fc.record({ do: fc.constant('list' as const), actor }),
@@ -349,20 +356,33 @@ for (const store of stores(pgUrl)) {
       await fc.assert(
         fc.asyncProperty(fc.array(op, { minLength: 5, maxLength: 25 }), async (ops) => {
           await reset();
+          // One agent is one browser, signed up or not.
           const agents = {
-            anon: request.agent(app),
+            anonA: request.agent(app),
+            anonB: request.agent(app),
             [OWNER]: request.agent(app),
             [OTHER]: request.agent(app),
           };
           /** Accounts that hold a session cookie. */
           const session = new Map<string, string>();
-          /** Every live file and its uploader's account id. */
+          /** Every live file and who uploaded it: an account, a browser, or no one. */
           const rows: { id: string; owner: string | null }[] = [];
 
           for (const step of ops) {
             if (step.do === 'mode') {
               testAccess.mode = step.mode;
               testAccess.downloads = step.downloads;
+              continue;
+            }
+            if (step.do === 'seed') {
+              const row = await repo.files.create(appFiles, {
+                filename: 'seed.txt',
+                contentType: 'text/plain',
+                size: 4,
+                storageKey: 'seed',
+              });
+              await getStorage().save('seed', Buffer.from('seed'), 'text/plain');
+              rows.push({ id: row.id, owner: null });
               continue;
             }
             const on = testAccess.mode !== 'none';
@@ -376,28 +396,30 @@ for (const store of stores(pgUrl)) {
               if (on) session.set(step.actor, res.body.user.id);
               continue;
             }
-            const who = on ? (session.get(step.actor) ?? null) : null;
-            const refused = on && who === null;
+            const signedIn = on ? (session.get(step.actor) ?? null) : null;
+            const refused = on && signedIn === null;
+            /** Whose files this request lists and deletes. */
+            const me = on ? signedIn : `browser:${step.actor}`;
             if (step.do === 'upload') {
               const res = await upload(agent, 'body');
               expect(res.status).toBe(refused ? 401 : 201);
-              if (!refused) rows.push({ id: res.body.id, owner: who });
+              if (!refused) rows.push({ id: res.body.id, owner: me });
             } else if (step.do === 'list') {
               if (refused) await agent.get('/api/files').expect(401);
               else {
-                const mine = rows.filter((r) => r.owner === who).map((r) => r.id);
+                const mine = rows.filter((r) => r.owner === me).map((r) => r.id);
                 expect(await listed(agent)).toEqual(mine.sort());
               }
             } else if (rows.length > 0) {
               const index = step.file % rows.length;
               const row = rows[index]!;
-              const own = row.owner === who;
+              const own = row.owner === me;
+              // A visitor opens any file no signed-in person owns, by its address.
+              const byAddress = !on && (row.owner === null || row.owner.startsWith('browser:'));
               if (step.do === 'download') {
                 const open = on && testAccess.downloads === 'anyone';
                 const res = await agent.get(`/api/files/${row.id}`);
-                expect(res.status).toBe(open ? 200 : refused ? 401 : own ? 200 : 404);
-                // Signed out never reads a file that has an owner, unless downloads are public.
-                if (who === null && row.owner !== null && !open) expect(res.status).not.toBe(200);
+                expect(res.status).toBe(open ? 200 : refused ? 401 : own || byAddress ? 200 : 404);
               } else {
                 const res = await agent.delete(`/api/files/${row.id}`);
                 expect(res.status).toBe(refused ? 401 : own ? 204 : 404);

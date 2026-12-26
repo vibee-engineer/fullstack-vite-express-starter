@@ -13,8 +13,9 @@
  * attaches nothing in any mode. To guard a layout, give its route
  * `loader: requireSession` (see the example in App.tsx).
  *
- *   'none'    No sign-in. The server refuses to sign anyone in or up, and files
- *             are open to every visitor (only files that have no owner).
+ *   'none'    No sign-in. The server refuses to sign anyone in or up. Each
+ *             visitor sees and deletes the files of their own browser; anyone
+ *             with a file's link can open it.
  *   'demo'    A built-in demo persona, read synchronously from this browser,
  *             with no network call, so a demo never waits. Switch to 'server'
  *             when real sign-in lands. The server treats it like 'server'.
@@ -36,3 +37,6 @@ export const AUTH_MODE: AuthMode = 'server';
 export type FileDownloads = 'signed-in' | 'anyone';
 
 export const FILE_DOWNLOADS: FileDownloads = 'signed-in';
+
+/** Places the build check asked about that are NOT a sign-in. Copy each line exactly as asked. */
+export const NOT_SIGN_IN: readonly string[] = [];
