@@ -32,13 +32,13 @@ const pgUrl = vi.hoisted(() => {
   if (url) process.env.DATABASE_URL = url;
   return url;
 });
-const mongoUrl = process.env.TEST_MONGO_URL;
 
 const { createApp } = await import('../../app');
 const { env } = await import('../../env');
 const { attachUser } = await import('../../middleware/auth');
 const auth = await import('../../repositories/authRepository');
 const files = await import('../../repositories/fileRepository');
+const { stores } = await import('../../test/stores');
 const { setEmailSender } = await import('../../services/email');
 const { LocalDiskDriver, setStorage } = await import('../../services/storage');
 
@@ -46,62 +46,6 @@ const app = createApp();
 const PASSWORD = 'password123';
 const OWNER = 'owner@acme.com' as const;
 const OTHER = 'other@acme.com' as const;
-
-interface Store {
-  name: string;
-  skip: boolean;
-  /** Empty the store and hand out its two repositories. */
-  open: () => Promise<{ auth: AuthRepository; files: FileRepository }>;
-  close: () => Promise<void>;
-  /** Fast-check runs: fewer against a real database. */
-  runs: number;
-}
-
-const stores: Store[] = [
-  {
-    name: 'memory',
-    skip: false,
-    runs: 40,
-    open: async () => ({
-      auth: auth.createMemoryAuthRepository(),
-      files: files.createMemoryFileRepository(),
-    }),
-    close: async () => {},
-  },
-  {
-    name: 'postgres',
-    skip: !pgUrl,
-    runs: 12,
-    open: async () => {
-      const { prisma } = await import('../../db/prisma');
-      await prisma.file.deleteMany();
-      await prisma.session.deleteMany();
-      await prisma.authToken.deleteMany();
-      await prisma.user.deleteMany();
-      return { auth: auth.createPrismaAuthRepository(), files: files.createPrismaFileRepository() };
-    },
-    close: async () => (await import('../../db/prisma')).prisma.$disconnect(),
-  },
-  {
-    name: 'mongo',
-    skip: !mongoUrl,
-    runs: 12,
-    open: async () => {
-      const mongoose = (await import('mongoose')).default;
-      if (mongoose.connection.readyState !== 1) await mongoose.connect(mongoUrl!);
-      await import('../../../mongoose/models/File');
-      await import('../../../mongoose/models/User');
-      await import('../../../mongoose/models/Session');
-      await import('../../../mongoose/models/AuthToken');
-      for (const c of Object.values(mongoose.connection.collections)) await c.deleteMany({});
-      return {
-        auth: auth.createMongooseAuthRepository(),
-        files: files.createMongooseFileRepository(),
-      };
-    },
-    close: async () => (await import('mongoose')).default.disconnect(),
-  },
-];
 
 type Agent = ReturnType<typeof request.agent>;
 
@@ -144,7 +88,7 @@ afterAll(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-for (const store of stores) {
+for (const store of stores(pgUrl)) {
   describe.skipIf(store.skip)(`sign-in setting and /api/files (${store.name})`, () => {
     let repo: { auth: AuthRepository; files: FileRepository };
     /** The mode each session was made in. */

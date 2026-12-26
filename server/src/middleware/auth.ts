@@ -34,24 +34,29 @@ declare global {
 }
 
 /**
- * Parse a single cookie value out of the `Cookie` header without a library.
- * Cookies are `name=value; name2=value2`; values are percent-decoded. Returns
- * `null` when absent or malformed.
+ * Every `[name, value]` in a `Cookie` header, without a library. Cookies are
+ * `name=value; name2=value2`; values are percent-decoded (kept raw if malformed).
  */
-export function readCookie(cookieHeader: string | undefined, name: string): string | null {
-  if (!cookieHeader) return null;
-  for (const part of cookieHeader.split(';')) {
+export function parseCookies(cookieHeader: string | undefined): [string, string][] {
+  const cookies: [string, string][] = [];
+  for (const part of (cookieHeader ?? '').split(';')) {
     const eq = part.indexOf('=');
     if (eq === -1) continue;
-    if (part.slice(0, eq).trim() !== name) continue;
     const raw = part.slice(eq + 1).trim();
+    let value = raw;
     try {
-      return decodeURIComponent(raw);
+      value = decodeURIComponent(raw);
     } catch {
-      return raw;
+      // Not percent-encoded: the raw text is the value.
     }
+    cookies.push([part.slice(0, eq).trim(), value]);
   }
-  return null;
+  return cookies;
+}
+
+/** The first cookie called `name`, or `null`. */
+export function readCookie(cookieHeader: string | undefined, name: string): string | null {
+  return parseCookies(cookieHeader).find(([n]) => n === name)?.[1] ?? null;
 }
 
 /** Read the session token from the request, or `null`. */
@@ -84,7 +89,7 @@ export function readSessionCookie(cookieHeader: string | undefined): string | nu
  * *.founding.dev (a platform change), after which this naturally falls back to
  * plain `Lax`. `partitioned` needs Express >= 4.21 (cookie >= 0.7).
  */
-function sessionCookieOptions(res: Response): {
+export function sessionCookieOptions(res: Response): {
   httpOnly: true;
   sameSite: 'none' | 'lax';
   secure: boolean;
