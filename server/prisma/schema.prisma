@@ -81,7 +81,7 @@ model File {
   size        Int
   /// Opaque key the storage driver round-trips. Never sent to a client.
   storageKey  String
-  /// The uploader's user id; null when the app has no sign-in. No relation on
+  /// The uploader's user id, or `visitor:<hash>` in an app with no sign-in; null for the app's own files. No relation on
   /// purpose: a cascade would drop the row and leave its bytes on disk, uncounted.
   ownerId     String?
   createdAt   DateTime @default(now())

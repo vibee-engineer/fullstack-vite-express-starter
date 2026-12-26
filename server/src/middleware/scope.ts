@@ -15,20 +15,24 @@
  * `authRequired` on its router and drop the `ownerId: null` branch in
  * `visibleTo`.
  *
- * `private` (the second argument) is that rule for rows that belong to one
- * person, such as uploaded files:
+ * Uploaded files belong to whoever uploaded them: `privateOwners` says whose
+ * rows a request lists and deletes, `mayDownload` which row it may open:
  *
- *   signed in as user U → U's rows only; an ownerless row does not exist for U
- *   no user, no sign-in → ownerless rows only, and new rows have no owner
+ *   signed in as user U → U's rows only; other rows do not exist for U
+ *   no user, no sign-in → the rows of this browser (middleware/visitor.ts); it
+ *                         opens any visitor's row and ownerless rows by id, and
+ *                         never a signed-in person's
  *   no user, sign-in on → 401: a route reached the data without its guard
+ *   `appFiles`          → the app's own code: every row
  *
- * `download` is `private`, except that an app with public downloads
- * (FILE_DOWNLOADS in shared/src/config/access.ts) finds any row by its id.
+ * An app with public downloads (FILE_DOWNLOADS in shared/src/config/access.ts)
+ * opens any row by its id.
  */
 
 import type { Request } from 'express';
 
 import { downloadsArePublic, signInOn } from '../env';
+import { VISITOR_PREFIX, type Visitor } from './visitor';
 
 /** The 401 answer for a request that needs a signed-in user and has none. */
 export class UnauthenticatedError extends Error {
@@ -40,40 +44,73 @@ export class UnauthenticatedError extends Error {
   }
 }
 
+/** The 500 answer for a file route that forgot its guard. */
+export class FilesGuardMissingError extends Error {
+  readonly status = 500;
+  readonly code = 'FILES_GUARD_MISSING';
+  constructor() {
+    super('This route has no files guard: add `filesAccess` to it.');
+    this.name = 'FilesGuardMissingError';
+  }
+}
+
 export interface OwnerScope {
   /** `null` = signed out. */
   ownerId: string | null;
+  /** This browser's keys; `filesAccess` sets them in an app with no sign-in. */
+  visitor?: Visitor;
+  /** The app's own code. Only `appFiles` has it. */
+  app?: true;
 }
+
+/**
+ * The scope of the app's own code (a seed, removing a record's file): every
+ * file, whoever uploaded it. Never use it to answer a visitor's choice of id
+ * in /api/files.
+ */
+export const appFiles: OwnerScope = Object.freeze({ ownerId: null, app: true });
 
 /** The scope of the current request. Needs `attachUser` (or `authRequired`) upstream. */
 export function ownerScope(req: Request): OwnerScope {
-  return { ownerId: req.user?.id ?? null };
+  return { ownerId: req.user?.id ?? null, visitor: req.visitor };
 }
 
-/** Whose `private` rows `scope` works on: the user's, or the ownerless ones in an app with no sign-in. */
-export function privateOwner(scope: OwnerScope): string | null {
-  if (scope.ownerId === null && signInOn()) throw new UnauthenticatedError();
-  return scope.ownerId;
+/** The owners whose files `scope` lists, reads and deletes; `null` = every row. */
+export function privateOwners(scope: OwnerScope): string[] | null {
+  if (scope.app) return null;
+  if (scope.ownerId !== null) return [scope.ownerId];
+  if (signInOn()) throw new UnauthenticatedError();
+  if (!scope.visitor) throw new FilesGuardMissingError();
+  return scope.visitor.ids;
 }
 
-/** `shared`: ownerless rows are everyone's. `private`: every row is one person's. */
-export type Visibility = 'shared' | 'private' | 'download';
+/** The owner a new file gets. A browser with no key is given one here. */
+export function newOwner(scope: OwnerScope): string | null {
+  const owners = privateOwners(scope);
+  if (owners === null) return null;
+  return owners[0] ?? scope.visitor!.mint();
+}
 
-/** The `private` and `download` filters have the same shape for Prisma and Mongo. */
+/**
+ * May `scope` open `row` by its id? Pass the row even when it was not found, so
+ * a request with no guard or no user is refused whatever the id is.
+ */
+export function mayDownload<Row extends { ownerId: string | null }>(
+  scope: OwnerScope,
+  row: Row | null,
+): row is Row {
+  if (scope.app || downloadsArePublic()) return row !== null;
+  const owners = privateOwners(scope)!;
+  if (row === null) return false;
+  // A visitor: every row no signed-in person owns.
+  if (scope.ownerId === null) return row.ownerId?.startsWith(VISITOR_PREFIX) ?? true;
+  return row.ownerId !== null && owners.includes(row.ownerId);
+}
+
+/** Prisma `where` fragment: the `shared` rows `scope` may read or write. */
 export function visibleTo(
   scope: OwnerScope,
-  visibility: 'private' | 'download',
-): { ownerId?: string | null };
-/** Prisma `where` fragment: the rows `scope` may read or write. */
-export function visibleTo(
-  scope: OwnerScope,
-): { OR: { ownerId: string | null }[] } | { ownerId: null };
-export function visibleTo(
-  scope: OwnerScope,
-  visibility: Visibility = 'shared',
-): { ownerId?: string | null; OR?: { ownerId: string | null }[] } {
-  if (visibility === 'download' && downloadsArePublic()) return {};
-  if (visibility !== 'shared') return { ownerId: privateOwner(scope) };
+): { OR: { ownerId: string | null }[] } | { ownerId: null } {
   return scope.ownerId
     ? { OR: [{ ownerId: scope.ownerId }, { ownerId: null }] }
     : { ownerId: null };

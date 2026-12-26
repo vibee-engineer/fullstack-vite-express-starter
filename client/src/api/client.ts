@@ -26,7 +26,11 @@ api.interceptors.response.use(
     const body = err.response?.data?.error;
     const normalized: ApiError = {
       status,
-      message: body?.message ?? err.message ?? 'Request failed',
+      // The server hides the text of a 500 in production; this one names a setup fault.
+      message:
+        body?.code === 'FILES_GUARD_MISSING'
+          ? 'Files are not set up correctly in this app.'
+          : (body?.message ?? err.message ?? 'Request failed'),
       code: body?.code,
       details: body?.details,
     };

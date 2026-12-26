@@ -36,6 +36,14 @@ describe('sign-in owners', () => {
     expect(using(/(from|import|require)\s*\(?\s*'[^']*config\/access'/)).toEqual(['env.ts']);
   });
 
+  it("a browser's file key is made and named only in visitor.ts", () => {
+    expect(using(/['`](__Host-)?fv_|'visitor:'/)).toEqual(['middleware/visitor.ts']);
+  });
+
+  it('/api/files never acts as the app itself', () => {
+    expect(using(/\bappFiles\b/)).not.toContain('routes/files.ts');
+  });
+
   it('every /api/files route names its guard', () => {
     const router = sources.find((s) => s.file === 'routes/files.ts')!.code;
     const routes = [...router.matchAll(/filesRouter\.(\w+)\(\s*([^,]+),\s*(\w+)/g)].map(
