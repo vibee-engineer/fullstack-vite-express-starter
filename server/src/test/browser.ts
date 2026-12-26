@@ -8,10 +8,11 @@
 import type { Express } from 'express';
 import request from 'supertest';
 
+type Jar = { getCookies: (access: { secure: boolean }) => unknown };
+
 export function browser(app: Express): ReturnType<typeof request.agent> {
   const agent = request.agent(app);
-  const jar = (agent as unknown as { jar: { getCookies: (access: { secure: boolean }) => unknown } })
-    .jar;
+  const { jar } = agent as unknown as { jar: Jar };
   const getCookies = jar.getCookies.bind(jar);
   jar.getCookies = (access) => getCookies(Object.assign(access, { secure: true }));
   return agent;
