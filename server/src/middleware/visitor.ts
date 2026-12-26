@@ -15,15 +15,29 @@ import { randomInt } from 'node:crypto';
 import type { Request, Response } from 'express';
 
 import { hashToken, newSessionToken } from '../services/auth/password';
-import { parseCookies, sessionCookieOptions } from './auth';
+import { parseCookies } from './auth';
 
 export const VISITOR_PREFIX = 'visitor:';
 
-/** Over https only a `__Host-` name counts: no other site can plant that cookie. */
-const HTTPS_NAME = '__Host-fv_';
-const HTTP_NAME = 'fv_';
+/** Only a `__Host-` name counts: a browser lets no other site plant that cookie. */
+const NAME_PREFIX = '__Host-fv_';
+/**
+ * Always these, whatever a proxy says about http or https. Not the session
+ * cookie's attributes: those answer a different question and may drop `Secure`
+ * on http, which this key never may (without it the name is not `__Host-`).
+ * The repo's nginx.conf reports `http` even behind TLS, so a choice made from
+ * that header would fall back to a name any app on a shared domain can plant.
+ * `Lax` is enough: the hosted preview's proxy rewrites it for its iframe. A
+ * browser on http://localhost keeps `Secure` cookies (Chromium, Firefox).
+ */
+const KEY_COOKIE = {
+  httpOnly: true,
+  secure: true,
+  sameSite: 'lax',
+  path: '/',
+  maxAge: 365 * 24 * 60 * 60 * 1000,
+} as const;
 const MAX_KEYS = 50;
-const KEY_AGE_MS = 365 * 24 * 60 * 60 * 1000;
 
 export interface Visitor {
   /** The owner ids this browser holds. */
@@ -37,17 +51,15 @@ const letters = (length: number) =>
   Array.from({ length }, () => String.fromCharCode(97 + randomInt(26))).join('');
 
 export function readVisitor(req: Request, res: Response): Visitor {
-  const options = sessionCookieOptions(res);
-  const prefix = options.secure ? HTTPS_NAME : HTTP_NAME;
   const ids = parseCookies(req.headers.cookie)
-    .filter(([name]) => name.startsWith(prefix))
+    .filter(([name]) => name.startsWith(NAME_PREFIX))
     .slice(0, MAX_KEYS)
     .map(([, key]) => ownerOf(key));
   return {
     ids,
     mint() {
       const key = newSessionToken();
-      res.cookie(`${prefix}${letters(8)}`, key, { ...options, maxAge: KEY_AGE_MS });
+      res.cookie(`${NAME_PREFIX}${letters(8)}`, key, KEY_COOKIE);
       const id = ownerOf(key);
       ids.push(id);
       return id;

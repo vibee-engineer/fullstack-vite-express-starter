@@ -10,13 +10,13 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createApp } from '../../app';
 import { createMemoryFileRepository, setFileRepository } from '../../repositories/fileRepository';
 import { LocalDiskDriver, setStorage } from '../../services/storage';
 import { testAccess } from '../../test/access';
+import { browser } from '../../test/browser';
 
 const app = createApp();
 let dir: string;
@@ -36,7 +36,7 @@ afterAll(async () => {
 
 describe('/api/files with no sign-in', () => {
   it('a visitor uploads, lists, reads and deletes', async () => {
-    const visitor = request.agent(app);
+    const visitor = browser(app);
     const up = await visitor
       .post('/api/files')
       .attach('file', Buffer.from('recipe'), { filename: 'r.txt', contentType: 'text/plain' })

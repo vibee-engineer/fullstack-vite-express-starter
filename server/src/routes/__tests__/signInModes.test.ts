@@ -40,6 +40,7 @@ const { attachUser } = await import('../../middleware/auth');
 const auth = await import('../../repositories/authRepository');
 const files = await import('../../repositories/fileRepository');
 const { stores } = await import('../../test/stores');
+const { browser } = await import('../../test/browser');
 const { setEmailSender } = await import('../../services/email');
 const { getStorage, LocalDiskDriver, setStorage } = await import('../../services/storage');
 
@@ -114,7 +115,7 @@ for (const store of stores(pgUrl)) {
     };
 
     const signedUp = async (email: string): Promise<Agent> => {
-      const agent = request.agent(app);
+      const agent = browser(app);
       await agent.post('/api/auth/register').send({ email, password: PASSWORD }).expect(201);
       return agent;
     };
@@ -123,7 +124,7 @@ for (const store of stores(pgUrl)) {
     const seed = async () => {
       const owner = await signedUp(OWNER);
       const other = await signedUp(OTHER);
-      const anon = request.agent(app);
+      const anon = browser(app);
       const owned = (await upload(owner, 'private').expect(201)).body.id as string;
       testAccess.mode = 'none';
       const open = (await upload(anon, 'visitor').expect(201)).body.id as string;
@@ -145,11 +146,11 @@ for (const store of stores(pgUrl)) {
 
     it('built with no sign-in, sign-in added later: a signed-out visitor gets 401 on all five', async () => {
       testAccess.mode = 'none';
-      await upload(request.agent(app), 'from-before').expect(201);
+      await upload(browser(app), 'from-before').expect(201);
       testAccess.mode = 'server';
       const owner = await signedUp(OWNER);
       const id = (await upload(owner, 'private').expect(201)).body.id as string;
-      const anon = request.agent(app);
+      const anon = browser(app);
       await anon.get('/api/files').expect(401);
       await upload(anon, 'stranger').expect(401);
       expect(await calls(anon, id)).toEqual(ALL_401);
@@ -358,10 +359,10 @@ for (const store of stores(pgUrl)) {
           await reset();
           // One agent is one browser, signed up or not.
           const agents = {
-            anonA: request.agent(app),
-            anonB: request.agent(app),
-            [OWNER]: request.agent(app),
-            [OTHER]: request.agent(app),
+            anonA: browser(app),
+            anonB: browser(app),
+            [OWNER]: browser(app),
+            [OTHER]: browser(app),
           };
           /** Accounts that hold a session cookie. */
           const session = new Map<string, string>();

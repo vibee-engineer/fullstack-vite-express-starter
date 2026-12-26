@@ -47,13 +47,15 @@ const auth = await import('../../repositories/authRepository');
 const files = await import('../../repositories/fileRepository');
 const { LocalDiskDriver, setStorage } = await import('../../services/storage');
 const { stores } = await import('../../test/stores');
+const { browser: newBrowser } = await import('../../test/browser');
+const { parseCookies } = await import('../../middleware/auth');
 
 const app = createApp();
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const HTTPS = { 'X-Forwarded-Proto': 'https' };
 
 type Browser = ReturnType<typeof request.agent>;
-const browser = (): Browser => request.agent(app);
+const browser = (): Browser => newBrowser(app);
 
 const attach = (test: request.Test, body: string) =>
   test.attach('file', Buffer.from(body), { filename: `${body}.txt`, contentType: 'text/plain' });
@@ -72,14 +74,6 @@ const cookieOf = (res: request.Response): string => {
   expect(set).toHaveLength(1);
   return set[0]!.split(';')[0]!;
 };
-/** Everything after `name=value`, without the lifetime. */
-const attributes = (cookie: string) =>
-  cookie
-    .split('; ')
-    .slice(1)
-    .filter((a) => !/^(Max-Age|Expires)=/.test(a))
-    .sort();
-
 let dir: string;
 beforeAll(async () => {
   dir = await mkdtemp(path.join(tmpdir(), 'files-visitor-'));
@@ -176,25 +170,25 @@ for (const store of stores(pgUrl)) {
       }
     });
 
-    it.each([
-      ['http', {}, /^fv_[a-z]{8}=[\w-]{43}$/],
-      ['https', HTTPS, /^__Host-fv_[a-z]{8}=[\w-]{43}$/],
-    ] as const)(
-      'over %s the key cookie is set like the session cookie',
-      async (_, headers, name) => {
-        const up = await attach(request(app).post('/api/files').set(headers), 'x').expect(201);
-        expect(cookieOf(up)).toMatch(name);
-        expect(cookiesOf(up)[0]).toContain('Max-Age=31536000');
+    /** What a proxy may say about the scheme; the repo's nginx.conf says `http`. */
+    const PROXIES = [
+      ['no X-Forwarded-Proto', {}],
+      ['X-Forwarded-Proto http', { 'X-Forwarded-Proto': 'http' }],
+      ['X-Forwarded-Proto https', HTTPS],
+    ] as const;
 
-        testAccess.mode = 'server';
-        const signedUp = await request(app)
-          .post('/api/auth/register')
-          .set(headers)
-          .send({ email: 'owner@acme.com', password: 'password123' })
-          .expect(201);
-        expect(attributes(cookiesOf(up)[0]!)).toEqual(attributes(cookiesOf(signedUp)[0]!));
-      },
-    );
+    it.each(PROXIES)('with %s the key cookie is the same __Host- cookie', async (_, headers) => {
+      const up = await attach(request(app).post('/api/files').set(headers), 'x').expect(201);
+      expect(cookieOf(up)).toMatch(/^__Host-fv_[a-z]{8}=[\w-]{43}$/);
+      // Exactly these: no Domain (a __Host- cookie may have none), never without Secure.
+      expect(
+        cookiesOf(up)[0]!
+          .split('; ')
+          .slice(1)
+          .filter((a) => !a.startsWith('Expires='))
+          .sort(),
+      ).toEqual(['HttpOnly', 'Max-Age=31536000', 'Path=/', 'SameSite=Lax', 'Secure']);
+    });
 
     it('the database holds a hash of the key, never the key', async () => {
       const up = await attach(request(app).post('/api/files'), 'x').expect(201);
@@ -204,20 +198,34 @@ for (const store of stores(pgUrl)) {
       expect(row!.ownerId).not.toContain(key);
     });
 
-    it('over https a plain fv_ cookie is ignored, and an upload gets a __Host- key', async () => {
-      const first = await attach(request(app).post('/api/files'), 'http').expect(201);
-      const key = cookieOf(first);
-      const overHttps = () => request(app).get('/api/files').set(HTTPS).set('Cookie', key);
-      expect(await names(overHttps())).toEqual([]);
+    /** A victim's upload with a planted cookie in the browser gets a fresh key, and the planter's KEY sees nothing. */
+    const plantedIsIgnored = async (headers: Record<string, string>, name: string) => {
+      const key = 'A'.repeat(43);
       const up = await attach(
-        request(app).post('/api/files').set(HTTPS).set('Cookie', key),
-        'https',
+        request(app).post('/api/files').set(headers).set('Cookie', `${name}=${key}`),
+        'victim',
       ).expect(201);
-      expect(cookieOf(up)).toMatch(/^__Host-fv_/);
-      const both = `${key}; ${cookieOf(up)}`;
-      expect(await names(request(app).get('/api/files').set(HTTPS).set('Cookie', both))).toEqual([
-        'https.txt',
-      ]);
+      expect(cookieOf(up)).toMatch(/^__Host-fv_[a-z]{8}=/);
+      expect(cookieOf(up)).not.toContain(key);
+      const sees = (cookie: string) =>
+        names(request(app).get('/api/files').set(headers).set('Cookie', cookie));
+      expect(await sees(`__Host-fv_x=${key}`)).toEqual([]);
+      expect(await sees(`${name}=${key}`)).toEqual([]);
+      await request(app)
+        .delete(`/api/files/${up.body.id}`)
+        .set(headers)
+        .set('Cookie', `__Host-fv_x=${key}`)
+        .expect(404);
+      expect(await sees(cookieOf(up))).toEqual(['victim.txt']);
+    };
+
+    it.each(PROXIES)('with %s a planted plain fv_ cookie is ignored', async (_, headers) => {
+      await plantedIsIgnored(headers, 'fv_x');
+    });
+
+    // A browser lets another subdomain plant this name: to it the name does not start with __Host-.
+    it('a planted name with a no-break space before __Host- is not a __Host- cookie', async () => {
+      await plantedIsIgnored(HTTPS, '\u00a0__Host-fv_x');
     });
 
     it('a forged owner, a forged cookie or 60 cookies reach no foreign file', async () => {
@@ -230,20 +238,20 @@ for (const store of stores(pgUrl)) {
       const forged = await attach(
         request(app)
           .post('/api/files')
-          .set('Cookie', `fv_x=${owner}; visitor=${owner}`)
+          .set('Cookie', `__Host-fv_x=${owner}; visitor=${owner}`)
           .field('ownerId', owner),
         'mine',
       ).expect(201);
       expect(cookiesOf(forged)).toEqual([]);
       expect((await rows()).find((f) => f.id === forged.body.id)!.ownerId).not.toBe(owner);
-      expect(await list(`fv_x=${owner}`)).toEqual(['mine.txt']);
-      expect(await list(`fv_x=${owner.slice('visitor:'.length)}`)).toEqual([]);
+      expect(await list(`__Host-fv_x=${owner}`)).toEqual(['mine.txt']);
+      expect(await list(`__Host-fv_x=${owner.slice('visitor:'.length)}`)).toEqual([]);
       expect(await names(request(app).get(`/api/files?ownerId=${owner}`))).toEqual([]);
 
       // At most 50 keys are read: the real one counts in place 50, not in place 51.
-      const fill = (n: number) => Array.from({ length: n }, (_, i) => `fv_${i}=junk${i}`);
-      expect(await list([...fill(49), `fv_real=${key}`].join('; '))).toEqual(['victim.txt']);
-      expect(await list([...fill(50), `fv_real=${key}`, ...fill(9)].join('; '))).toEqual([]);
+      const fill = (n: number) => Array.from({ length: n }, (_, i) => `__Host-fv_${i}=junk${i}`);
+      expect(await list([...fill(49), `__Host-fv_real=${key}`].join('; '))).toEqual(['victim.txt']);
+      expect(await list([...fill(50), `__Host-fv_real=${key}`, ...fill(9)].join('; '))).toEqual([]);
     });
 
     it('a row with no owner opens by its address and is nobody else to manage', async () => {
@@ -346,6 +354,16 @@ for (const store of stores(pgUrl)) {
     });
   });
 }
+
+it('a cookie name loses only spaces and tabs, never what else JavaScript calls whitespace', () => {
+  const others = Array.from({ length: 0x10000 }, (_, i) => String.fromCharCode(i)).filter(
+    (c) => c.trim() === '' && c !== ' ' && c !== '\t',
+  );
+  expect(others).toContain('\u00a0');
+  for (const c of others) {
+    expect(parseCookies(`a=1; \t ${c}__Host-x${c} \t=2`)[1]).toEqual([`${c}__Host-x${c}`, '2']);
+  }
+});
 
 /** A browser with no key, at the repository. */
 const NOBODY = {

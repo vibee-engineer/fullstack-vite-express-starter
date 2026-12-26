@@ -28,8 +28,8 @@ export const TimestampFields = {
 
 /**
  * `:id` path param for single-record routes. Resources with an opaque string id
- * (cuid / ObjectId) use this as-is; validate it with `validate(IdParamSchema,
- * 'params')`.
+ * (a file's random UUID, a task's cuid / ObjectId) use this as-is; validate it
+ * with `validate(IdParamSchema, 'params')`.
  */
 export const IdParamSchema = z.object({
   id: z.string().min(1, 'id is required'),

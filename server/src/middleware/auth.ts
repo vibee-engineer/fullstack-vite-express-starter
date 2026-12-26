@@ -36,9 +36,16 @@ declare global {
   }
 }
 
+/** Spaces and tabs at either end. The lookbehind keeps a long run of them linear. */
+const COOKIE_NAME_PADDING = /^[ \t]+|(?<![ \t])[ \t]+$/g;
+
 /**
  * Every `[name, value]` in a `Cookie` header, without a library. Cookies are
  * `name=value; name2=value2`; values are percent-decoded (kept raw if malformed).
+ *
+ * A name loses spaces and tabs only (RFC 6265 whitespace), never `trim()`: that
+ * also strips a no-break space, and a browser lets another subdomain plant
+ * `<no-break space>__Host-...` because to it the name has no `__Host-` prefix.
  */
 export function parseCookies(cookieHeader: string | undefined): [string, string][] {
   const cookies: [string, string][] = [];
@@ -52,7 +59,7 @@ export function parseCookies(cookieHeader: string | undefined): [string, string]
     } catch {
       // Not percent-encoded: the raw text is the value.
     }
-    cookies.push([part.slice(0, eq).trim(), value]);
+    cookies.push([part.slice(0, eq).replace(COOKIE_NAME_PADDING, ''), value]);
   }
   return cookies;
 }
@@ -92,7 +99,7 @@ export function readSessionCookie(cookieHeader: string | undefined): string | nu
  * *.founding.dev (a platform change), after which this naturally falls back to
  * plain `Lax`. `partitioned` needs Express >= 4.21 (cookie >= 0.7).
  */
-export function sessionCookieOptions(res: Response): {
+function sessionCookieOptions(res: Response): {
   httpOnly: true;
   sameSite: 'none' | 'lax';
   secure: boolean;
